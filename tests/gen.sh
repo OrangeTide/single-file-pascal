@@ -20,6 +20,12 @@ $CONVERT rgb.ppm  -type Palette PNG8:pal8.png
 $CONVERT rgb.ppm alpha.pgm -alpha off -compose CopyOpacity -composite \
   -define png:color-type=6 rgba8.png
 
+# Palette with a tRNS transparency chunk (colour type 3 + tRNS), as some icon
+# exporters emit. Decodes to RGBA. The PNG8 coder stores binary transparency,
+# so this uses a 0/255 alpha mask (atrns.pgm) that it preserves exactly.
+$CONVERT rgb.ppm atrns.pgm -alpha off -compose CopyOpacity -composite \
+  PNG8:paltrns.png
+
 # Sub-8-bit greyscale (bit depths 1, 2, 4).
 $CONVERT gray1.pgm -depth 1 gray1.png
 $CONVERT gray2.pgm -depth 2 gray2.png

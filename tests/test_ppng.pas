@@ -185,15 +185,19 @@ begin
       exit;
     end;
     for px := 0 to w * h - 1 do begin
-      for c := 0 to colCh - 1 do begin
-        want := Expected8(col.samples[px * colCh + c], col.maxval);
-        got := pix[px * desired + c];
-        if got <> want then begin
-          Fail(name, Format('pixel %d chan %d: got %d, want %d',
-            [px, c, got, want]));
-          exit;
+      { A fully transparent pixel has no defined colour: some encoders (notably
+        palette + tRNS) discard the RGB under alpha 0, so only check colour
+        where the pixel is at least partly opaque. }
+      if not (haveAlpha and (alp.samples[px] = 0)) then
+        for c := 0 to colCh - 1 do begin
+          want := Expected8(col.samples[px * colCh + c], col.maxval);
+          got := pix[px * desired + c];
+          if got <> want then begin
+            Fail(name, Format('pixel %d chan %d: got %d, want %d',
+              [px, c, got, want]));
+            exit;
+          end;
         end;
-      end;
       if haveAlpha then begin
         want := Expected8(alp.samples[px], alp.maxval);
         got := pix[px * desired + (desired - 1)];
@@ -376,6 +380,7 @@ begin
   CheckImage('rgb8',       'rgb8.png',       'rgb.ppm',    '', 3, 3);
   CheckImage('pal8',       'pal8.png',       'rgb.ppm',    '', 3, 3);
   CheckImage('rgba8',      'rgba8.png',      'rgb.ppm',    'alpha.pgm', 4, 4);
+  CheckImage('paltrns',    'paltrns.png',    'rgb.ppm',    'atrns.pgm', 4, 4);
   CheckImage('gray1',      'gray1.png',      'gray1.pgm',  '', 1, 1);
   CheckImage('gray2',      'gray2.png',      'gray2.pgm',  '', 1, 1);
   CheckImage('gray4',      'gray4.png',      'gray4.pgm',  '', 1, 1);
