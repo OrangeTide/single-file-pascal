@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '**.pas'
+      - 'tests/**'
+      - 'Makefile'
+      - '.github/workflows/ci.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - '**.pas'
+      - 'tests/**'
+      - 'Makefile'
+      - '.github/workflows/ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Full suite on Linux: generate the corpus, run the tests, and check for
+  # leaks with both FPC heaptrc and valgrind.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install FPC, ImageMagick, netpbm, valgrind
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fpc imagemagick netpbm valgrind
+      - name: Test
+        run: make test
+      - name: Leak check (heaptrc)
+        run: make leakcheck
+      - name: Leak and memory check (valgrind)
+        run: make memcheck
+
+  # Prove the loader compiles cleanly on each OS. No corpus or valgrind here,
+  # so this needs only FPC.
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: linux-x86_64
+          - os: macos-14
+            name: macos-aarch64
+          - os: windows-latest
+            name: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install FPC (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y fpc
+      - name: Install FPC (macOS)
+        if: runner.os == 'macOS'
+        run: brew install fpc
+      - name: Install FPC (Windows)
+        if: runner.os == 'Windows'
+        run: choco install lazarus -y
+      - name: Compile the unit and test program
+        run: |
+          mkdir -p build
+          fpc -Mobjfpc -Sh -O2 -vw -Fu. -FUbuild -FEbuild tests/test_ppng.pas
