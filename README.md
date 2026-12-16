@@ -179,12 +179,14 @@ decodes a generated corpus of PNG files and checks the result against committed
 PNM ground truth.
 
 ```
-make test        # generate the corpus, build, and run the tests
-make leakcheck   # run the suite with FPC heaptrc leak detection
-make memcheck    # run the suite under valgrind
-make data        # (re)generate the PNG corpus only
-make clean       # remove build output and generated PNGs
-make help        # list targets
+make test           # generate the corpus, build, and run the tests
+make leakcheck      # run the suite with FPC heaptrc leak detection
+make memcheck       # run the suite under valgrind
+make fuzz           # mutation-fuzz the decoder (FUZZSEED, FUZZITER)
+make fuzz-valgrind  # fuzz under valgrind for memory errors and leaks
+make data           # (re)generate the PNG corpus only
+make clean          # remove build output and generated PNGs
+make help           # list targets
 ```
 
 Generating the corpus needs ImageMagick (`convert`) and, for two extra files,
@@ -195,6 +197,15 @@ interlaced and non-interlaced layout, all three DEFLATE block types, every
 transparency form (palette, greyscale, and truecolor `tRNS`), the
 channel-conversion paths, and the failure paths (missing file, bad signature,
 truncated data, corrupt data).
+
+The decoder is also mutation-fuzzed. `make fuzz` takes the corpus as seeds,
+mutates copies, and feeds them to the loader, checking that no input causes a
+crash, a hang, or a leak. One mutation strategy corrupts a chunk's data and
+repairs its CRC, so the malformed bytes reach inflate, defiltering, and pixel
+extraction rather than being rejected at the CRC check. Runs are deterministic
+(`FUZZSEED`, `FUZZITER`), so a failure reproduces exactly. `make fuzz-valgrind`
+runs the same under valgrind to catch invalid memory access that does not crash
+on its own.
 
 ## License
 

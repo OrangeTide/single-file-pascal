@@ -42,6 +42,10 @@ jobs:
         run: make leakcheck
       - name: Leak and memory check (valgrind)
         run: make memcheck
+      - name: Fuzz the decoder
+        run: make fuzz FUZZITER=3000000
+      - name: Fuzz under valgrind
+        run: make fuzz-valgrind
 
   # Prove the loader compiles cleanly on each OS. No corpus or valgrind here,
   # so this needs only FPC.
