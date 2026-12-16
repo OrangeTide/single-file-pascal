@@ -320,6 +320,40 @@ begin
   end;
 end;
 
+{ ---- Dimension limits for untrusted input ---- }
+
+procedure CheckLimits;
+var
+  pix: PByte;
+  w, h, n: LongInt;
+begin
+  { rgb8.png is 4x2 = 8 pixels. }
+  PpngSetLimits(2, 0, 0);          { width limit 2, image is 4 wide }
+  pix := PpngLoad(dataDir + 'rgb8.png', w, h, n, 0);
+  if (pix = nil) and (PpngFailureReason <> '') then Pass('limit width')
+  else begin
+    if pix <> nil then PpngFree(pix);
+    Fail('limit width', 'oversized width not rejected');
+  end;
+
+  PpngSetLimits(0, 0, 4);          { pixel limit 4, image has 8 }
+  pix := PpngLoad(dataDir + 'rgb8.png', w, h, n, 0);
+  if pix = nil then Pass('limit pixels')
+  else begin PpngFree(pix); Fail('limit pixels', 'oversized pixels not rejected'); end;
+
+  { Info still reports the dimensions of an over-limit image. }
+  if PpngInfo(dataDir + 'rgb8.png', w, h, n) and (w = 4) and (h = 2) then
+    Pass('limit info unaffected')
+  else
+    Fail('limit info unaffected', 'info failed under limit');
+
+  { Clearing the limits lets the same image load again. }
+  PpngSetLimits(0, 0, 0);
+  pix := PpngLoad(dataDir + 'rgb8.png', w, h, n, 0);
+  if pix <> nil then begin PpngFree(pix); Pass('limit cleared'); end
+  else Fail('limit cleared', PpngFailureReason);
+end;
+
 { ---- Error handling ---- }
 
 procedure ExpectNil(const name: String; buf: PByte; len: LongInt);
@@ -402,6 +436,7 @@ begin
   CheckGreyToRgba;
   CheckInfo;
   CheckFromMemory;
+  CheckLimits;
   CheckErrors;
 
   WriteLn;

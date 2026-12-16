@@ -30,6 +30,14 @@ function PpngInfo(const fileName: String;
 function PpngInfoFromMemory(data: PByte; len: LongInt;
   out width, height, channels: LongInt): Boolean;
 
+{ Set per-thread size limits for later PpngLoad and PpngLoadFromMemory calls.
+  A value of 0, the default, means no limit for that field. maxPixels caps
+  width*height. Use this to reject oversized untrusted input cheaply: an
+  over-limit image fails before any pixel buffer is allocated, so a tiny file
+  that claims huge dimensions cannot force a large allocation. PpngInfo is not
+  affected, so you can still read a rejected image's dimensions. }
+procedure PpngSetLimits(maxWidth, maxHeight, maxPixels: LongInt);
+
 { Free a buffer returned by PpngLoad or PpngLoadFromMemory. nil is allowed. }
 procedure PpngFree(pixels: PByte);
 
@@ -110,6 +118,7 @@ type
 
 threadvar
   gReason: String;
+  gMaxWidth, gMaxHeight, gMaxPixels: LongInt;  { 0 = no limit }
 
 var
   crcTable: array[0..255] of LongWord;
@@ -804,6 +813,15 @@ begin
   try
     ParseChunks(ctx, True, idat, idatLen);
 
+    { Reject oversized input before allocating the raw and pixel buffers. }
+    if (gMaxWidth > 0) and (ctx.width > gMaxWidth) then
+      Die('image width exceeds configured limit');
+    if (gMaxHeight > 0) and (ctx.height > gMaxHeight) then
+      Die('image height exceeds configured limit');
+    if (gMaxPixels > 0)
+      and (Int64(ctx.width) * ctx.height > Int64(gMaxPixels)) then
+      Die('image pixel count exceeds configured limit');
+
     area := Int64(ctx.width) * ctx.height;
     if area * ctx.nativeComp > High(LongInt) then Die('image too large');
     rsz := RawSize(ctx);
@@ -974,6 +992,13 @@ begin
   finally
     FreeMem(buf);
   end;
+end;
+
+procedure PpngSetLimits(maxWidth, maxHeight, maxPixels: LongInt);
+begin
+  gMaxWidth := maxWidth;
+  gMaxHeight := maxHeight;
+  gMaxPixels := maxPixels;
 end;
 
 procedure PpngFree(pixels: PByte);

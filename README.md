@@ -40,6 +40,8 @@ function PpngInfo(const fileName: String;
 function PpngInfoFromMemory(data: PByte; len: LongInt;
   out width, height, channels: LongInt): Boolean;
 
+procedure PpngSetLimits(maxWidth, maxHeight, maxPixels: LongInt);
+
 procedure PpngFree(pixels: PByte);
 
 function PpngFailureReason: String;
@@ -115,6 +117,23 @@ end;
 `height`, and native `channels` without decoding the image data. They return
 `True` on success and `False` on failure. Use them to size a layout or reject an
 oversized image before paying for a full decode.
+
+### Limiting untrusted input
+
+A PNG header can claim any dimensions, so a small malicious file can ask the
+decoder to allocate a very large buffer. When you decode input you do not
+control, set a ceiling first:
+
+```pascal
+PpngSetLimits(8192, 8192, 8192 * 8192);  { max width, height, and pixels }
+```
+
+An image that exceeds any non-zero limit fails before the decoder allocates its
+pixel buffers, so an oversized claim cannot force a large allocation.
+`PpngFailureReason` then names which limit was hit. A value of 0, the default,
+means no limit for that field, so without a call to `PpngSetLimits` behaviour is
+unchanged. The limits are per thread, and they do not affect `PpngInfo`: you can
+still read the dimensions of an image that loading would reject.
 
 ### Freeing the buffer
 
