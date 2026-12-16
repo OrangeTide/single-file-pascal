@@ -14,7 +14,8 @@ straight to OpenGL, a blitter, or a texture upload.
 Decoder for the PNG baseline: color types greyscale, greyscale+alpha,
 truecolor, truecolor+alpha, and palette; bit depths 1, 2, 4, 8, and 16; all five
 scanline filters; and Adam7 interlacing. Pixels come back 8 bits per channel by
-default, or 16 bits per channel through the `PpngLoad16` entry points. The loader
+default, or 16 bits per channel through the `PpngLoad16` entry points. Optional
+switches flip the image vertically and premultiply colour by alpha. The loader
 does not write PNG files and does not decode APNG animation.
 
 ## API
