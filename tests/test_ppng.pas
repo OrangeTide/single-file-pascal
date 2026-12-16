@@ -115,6 +115,19 @@ begin
   Result := Byte((LongInt(r) * 77 + LongInt(g) * 150 + LongInt(b) * 29) shr 8);
 end;
 
+{ Expand a ground-truth sample to the 16-bit value the loader must produce. }
+function Expected16(sample, maxval: LongInt): Word;
+begin
+  if maxval = 255 then Result := Word((sample shl 8) or sample)
+  else if maxval = 65535 then Result := Word(sample)
+  else Result := Word(sample * (65535 div maxval));
+end;
+
+function Luma16(r, g, b: LongInt): Word;
+begin
+  Result := Word((r * 77 + g * 150 + b * 29) shr 8);
+end;
+
 { ---- Whole-file reader ---- }
 
 function ReadWholeFile(const path: String; out len: LongInt): PByte;
@@ -215,6 +228,69 @@ begin
   end;
 end;
 
+{ Like CheckImage, but for the 16-bit output path (PpngLoad16). }
+procedure CheckImage16(const name, pngFile, colourPnm, alphaPnm: String;
+  desired, nativeChannels: LongInt);
+var
+  pix: PWord;
+  w, h, n: LongInt;
+  col, alp: TPnm;
+  haveAlpha: Boolean;
+  colCh, px, c: LongInt;
+  got, want: Word;
+begin
+  if not LoadPnm(dataDir + colourPnm, col) then begin
+    Fail(name, 'cannot read ground truth ' + colourPnm); exit;
+  end;
+  haveAlpha := alphaPnm <> '';
+  if haveAlpha and not LoadPnm(dataDir + alphaPnm, alp) then begin
+    Fail(name, 'cannot read alpha ground truth ' + alphaPnm); exit;
+  end;
+  colCh := desired;
+  if haveAlpha then Dec(colCh);
+  if col.channels <> colCh then begin
+    Fail(name, 'ground truth channel mismatch'); exit;
+  end;
+
+  pix := PpngLoad16(dataDir + pngFile, w, h, n, desired);
+  if pix = nil then begin
+    Fail(name, 'load16 returned nil: ' + PpngFailureReason); exit;
+  end;
+  try
+    if (w <> col.width) or (h <> col.height) then begin
+      Fail(name, Format('size %dx%d, expected %dx%d',
+        [w, h, col.width, col.height])); exit;
+    end;
+    if n <> nativeChannels then begin
+      Fail(name, Format('native channels %d, expected %d', [n, nativeChannels]));
+      exit;
+    end;
+    for px := 0 to w * h - 1 do begin
+      if not (haveAlpha and (alp.samples[px] = 0)) then
+        for c := 0 to colCh - 1 do begin
+          want := Expected16(col.samples[px * colCh + c], col.maxval);
+          got := pix[px * desired + c];
+          if got <> want then begin
+            Fail(name, Format('pixel %d chan %d: got %d, want %d',
+              [px, c, got, want]));
+            exit;
+          end;
+        end;
+      if haveAlpha then begin
+        want := Expected16(alp.samples[px], alp.maxval);
+        got := pix[px * desired + (desired - 1)];
+        if got <> want then begin
+          Fail(name, Format('pixel %d alpha: got %d, want %d', [px, got, want]));
+          exit;
+        end;
+      end;
+    end;
+    Pass(name);
+  finally
+    PpngFree16(pix);
+  end;
+end;
+
 { ---- Channel-conversion checks (desired differs from the file) ---- }
 
 procedure CheckRgbToGrey;
@@ -268,6 +344,61 @@ begin
     Pass('gray8->rgba');
   finally
     PpngFree(pix);
+  end;
+end;
+
+procedure CheckRgb16ToGrey16;
+var
+  pix: PWord;
+  w, h, n, px: LongInt;
+  col: TPnm;
+  want, got: Word;
+begin
+  if not LoadPnm(dataDir + 'rgb16.ppm', col) then begin
+    Fail('rgb16->grey16', 'no ground truth'); exit;
+  end;
+  pix := PpngLoad16(dataDir + 'rgb16.png', w, h, n, 1);
+  if pix = nil then begin Fail('rgb16->grey16', PpngFailureReason); exit; end;
+  try
+    for px := 0 to w * h - 1 do begin
+      want := Luma16(col.samples[px*3], col.samples[px*3+1], col.samples[px*3+2]);
+      got := pix[px];
+      if got <> want then begin
+        Fail('rgb16->grey16', Format('pixel %d: got %d, want %d',
+          [px, got, want]));
+        exit;
+      end;
+    end;
+    Pass('rgb16->grey16');
+  finally
+    PpngFree16(pix);
+  end;
+end;
+
+procedure CheckGray8ToRgba16;
+var
+  pix: PWord;
+  w, h, n, px: LongInt;
+  col: TPnm;
+  g: Word;
+begin
+  if not LoadPnm(dataDir + 'gray.pgm', col) then begin
+    Fail('gray8->rgba16', 'no ground truth'); exit;
+  end;
+  pix := PpngLoad16(dataDir + 'gray8.png', w, h, n, 4);
+  if pix = nil then begin Fail('gray8->rgba16', PpngFailureReason); exit; end;
+  try
+    for px := 0 to w * h - 1 do begin
+      g := Expected16(col.samples[px], 255);
+      if (pix[px*4] <> g) or (pix[px*4+1] <> g) or (pix[px*4+2] <> g)
+        or (pix[px*4+3] <> 65535) then begin
+        Fail('gray8->rgba16', Format('pixel %d wrong', [px]));
+        exit;
+      end;
+    end;
+    Pass('gray8->rgba16');
+  finally
+    PpngFree16(pix);
   end;
 end;
 
@@ -434,6 +565,22 @@ begin
 
   CheckRgbToGrey;
   CheckGreyToRgba;
+
+  { 16-bit output path. gray16 and rgb16 must come back as exact 16-bit values;
+    the 8-bit sources must be expanded to the full 16-bit range. }
+  CheckImage16('16:gray16', 'gray16.png', 'gray16.pgm', '', 1, 1);
+  CheckImage16('16:rgb16',  'rgb16.png',  'rgb16.ppm',  '', 3, 3);
+  CheckImage16('16:gray8',  'gray8.png',  'gray.pgm',   '', 1, 1);
+  CheckImage16('16:rgb8',   'rgb8.png',   'rgb.ppm',    '', 3, 3);
+  CheckImage16('16:rgba8',  'rgba8.png',  'rgb.ppm', 'alpha.pgm', 4, 4);
+  CheckImage16('16:gray4',  'gray4.png',  'gray4.pgm',  '', 1, 1);
+  CheckImage16('16:pal8',   'pal8.png',   'rgb.ppm',    '', 3, 3);
+  CheckImage16('16:paltrns','paltrns.png','rgb.ppm', 'atrns.pgm', 4, 4);
+  CheckImage16('16:gtrns',  'gtrns.png',  'gray.pgm', 'gtrnsa.pgm', 2, 2);
+  CheckImage16('16:interlaced', 'interlaced.png', 'rgb.ppm', '', 3, 3);
+  CheckRgb16ToGrey16;
+  CheckGray8ToRgba16;
+
   CheckInfo;
   CheckFromMemory;
   CheckLimits;

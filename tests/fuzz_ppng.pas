@@ -181,6 +181,7 @@ var
   workLen: LongInt;
   w, h, n, req: LongInt;
   pix: PByte;
+  pix16: PWord;
   dir: String;
 begin
   seed0 := 1;
@@ -228,8 +229,13 @@ begin
     end;
 
     req := RndMod(5);
-    pix := PpngLoadFromMemory(work, workLen, w, h, n, req);
-    if pix <> nil then PpngFree(pix);
+    if Rnd and 1 = 0 then begin
+      pix := PpngLoadFromMemory(work, workLen, w, h, n, req);
+      if pix <> nil then PpngFree(pix);
+    end else begin
+      pix16 := PpngLoadFromMemory16(work, workLen, w, h, n, req);
+      if pix16 <> nil then PpngFree16(pix16);
+    end;
 
     if (i mod 100000) = 0 then begin
       WriteLn(StdErr, 'fuzz: ', i, ' / ', iter);

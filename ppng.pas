@@ -24,6 +24,18 @@ function PpngLoadFromMemory(data: PByte; len: LongInt;
   out width, height, channels: LongInt;
   desiredChannels: LongInt): PByte;
 
+{ As PpngLoad and PpngLoadFromMemory, but return 16 bits per channel in host
+  byte order. The buffer holds width*height*channels Word values. 8-bit and
+  smaller samples are expanded to the full 16-bit range; alpha the file lacks is
+  filled with 65535. Free the result with PpngFree16. }
+function PpngLoad16(const fileName: String;
+  out width, height, channels: LongInt;
+  desiredChannels: LongInt): PWord;
+
+function PpngLoadFromMemory16(data: PByte; len: LongInt;
+  out width, height, channels: LongInt;
+  desiredChannels: LongInt): PWord;
+
 { Report width, height, and native channel count without decoding pixels. }
 function PpngInfo(const fileName: String;
   out width, height, channels: LongInt): Boolean;
@@ -40,6 +52,9 @@ procedure PpngSetLimits(maxWidth, maxHeight, maxPixels: LongInt);
 
 { Free a buffer returned by PpngLoad or PpngLoadFromMemory. nil is allowed. }
 procedure PpngFree(pixels: PByte);
+
+{ Free a buffer returned by PpngLoad16 or PpngLoadFromMemory16. nil is allowed. }
+procedure PpngFree16(pixels: PWord);
 
 { The reason for the most recent failure on the calling thread. }
 function PpngFailureReason: String;
@@ -625,32 +640,47 @@ begin
   end;
 end;
 
-{ Scale a sample at the given depth to a full 0..255 byte. }
-function Scale8(v: LongWord; depth: LongInt): Byte;
+{ Expand a sample at the given depth to a full 0..65535 word. The 8-bit output
+  path takes the high byte of this, which equals the former direct 8-bit scaling
+  for every depth. }
+function Scale16(v: LongWord; depth: LongInt): Word;
 begin
   case depth of
-    16: Scale8 := Byte(v shr 8);
-    8: Scale8 := Byte(v);
-    4: Scale8 := Byte(v * 17);
-    2: Scale8 := Byte(v * 85);
-    1: Scale8 := Byte(v * 255);
+    16: Scale16 := Word(v);
+    8: Scale16 := Word((v shl 8) or v);
+    4: Scale16 := Word(v * 4369);
+    2: Scale16 := Word(v * 21845);
+    1: Scale16 := Word(v * 65535);
   else
-    Scale8 := Byte(v);
+    Scale16 := Word(v);
   end;
 end;
 
-{ Defilter one interlace pass from raw[srcPos..] and scatter it into out8. }
+{ Expand an 8-bit value (palette entry or palette alpha) to 16 bits. }
+function Expand8(v: LongWord): Word;
+begin
+  Expand8 := Word((v shl 8) or v);
+end;
+
+{ Defilter one interlace pass from raw[srcPos..] and scatter it into outp. When
+  wide, outp is a 16-bit-per-channel buffer; otherwise it is 8-bit and each
+  channel is the high byte of the 16-bit value. }
 procedure ProcessPass(var ctx: TPng; raw: PByte; var srcPos: LongInt;
-  out8: PByte; passX, passY, stepX, stepY, passW, passH: LongInt);
+  outp: PByte; wide: Boolean;
+  passX, passY, stepX, stepY, passW, passH: LongInt);
 var
-  bytesPerRow, bpp, y, px, imgX, imgY, outIdx, idx: LongInt;
+  bytesPerRow, bpp, y, px, imgX, imgY, outIdx, idx, c, nc: LongInt;
   filt: LongInt;
   cur, prev: PByte;
   d: LongInt;
   sampR, sampG, sampB: LongWord;
+  comp: array[0..3] of Word;
+  pw: PWord;
+  pb: PByte;
 begin
   if (passW <= 0) or (passH <= 0) then exit;
   d := ctx.bitDepth;
+  nc := ctx.nativeComp;
   bytesPerRow := (passW * ctx.compCount * d + 7) div 8;
   bpp := (ctx.compCount * d + 7) div 8;
   if bpp < 1 then bpp := 1;
@@ -663,53 +693,58 @@ begin
     Unfilter(cur, prev, bytesPerRow, bpp, filt);
 
     for px := 0 to passW - 1 do begin
-      imgX := passX + px * stepX;
-      imgY := passY + y * stepY;
-      outIdx := (imgY * ctx.width + imgX) * ctx.nativeComp;
+      comp[0] := 0; comp[1] := 0; comp[2] := 0; comp[3] := 0;
       case ctx.colorType of
         0: begin
           sampG := GetSample(cur, px, d);
-          out8[outIdx] := Scale8(sampG, d);
+          comp[0] := Scale16(sampG, d);
           if ctx.hasColorKey then
-            if sampG = ctx.keyR then out8[outIdx + 1] := 0
-            else out8[outIdx + 1] := 255;
+            if sampG = ctx.keyR then comp[1] := 0 else comp[1] := 65535;
         end;
         2: begin
           sampR := GetSample(cur, px * 3, d);
           sampG := GetSample(cur, px * 3 + 1, d);
           sampB := GetSample(cur, px * 3 + 2, d);
-          out8[outIdx] := Scale8(sampR, d);
-          out8[outIdx + 1] := Scale8(sampG, d);
-          out8[outIdx + 2] := Scale8(sampB, d);
+          comp[0] := Scale16(sampR, d);
+          comp[1] := Scale16(sampG, d);
+          comp[2] := Scale16(sampB, d);
           if ctx.hasColorKey then
             if (sampR = ctx.keyR) and (sampG = ctx.keyG) and (sampB = ctx.keyB) then
-              out8[outIdx + 3] := 0
+              comp[3] := 0
             else
-              out8[outIdx + 3] := 255;
+              comp[3] := 65535;
         end;
         3: begin
           idx := LongInt(GetSample(cur, px, d));
           if idx >= ctx.palCount then Die('palette index out of range');
-          out8[outIdx] := ctx.palR[idx];
-          out8[outIdx + 1] := ctx.palG[idx];
-          out8[outIdx + 2] := ctx.palB[idx];
-          if ctx.hasTrns then begin
-            if idx < ctx.trnsCount then
-              out8[outIdx + 3] := ctx.trns[idx]
-            else
-              out8[outIdx + 3] := 255;
-          end;
+          comp[0] := Expand8(ctx.palR[idx]);
+          comp[1] := Expand8(ctx.palG[idx]);
+          comp[2] := Expand8(ctx.palB[idx]);
+          if ctx.hasTrns then
+            if idx < ctx.trnsCount then comp[3] := Expand8(ctx.trns[idx])
+            else comp[3] := 65535;
         end;
         4: begin
-          out8[outIdx] := Scale8(GetSample(cur, px * 2, d), d);
-          out8[outIdx + 1] := Scale8(GetSample(cur, px * 2 + 1, d), d);
+          comp[0] := Scale16(GetSample(cur, px * 2, d), d);
+          comp[1] := Scale16(GetSample(cur, px * 2 + 1, d), d);
         end;
         6: begin
-          out8[outIdx] := Scale8(GetSample(cur, px * 4, d), d);
-          out8[outIdx + 1] := Scale8(GetSample(cur, px * 4 + 1, d), d);
-          out8[outIdx + 2] := Scale8(GetSample(cur, px * 4 + 2, d), d);
-          out8[outIdx + 3] := Scale8(GetSample(cur, px * 4 + 3, d), d);
+          comp[0] := Scale16(GetSample(cur, px * 4, d), d);
+          comp[1] := Scale16(GetSample(cur, px * 4 + 1, d), d);
+          comp[2] := Scale16(GetSample(cur, px * 4 + 2, d), d);
+          comp[3] := Scale16(GetSample(cur, px * 4 + 3, d), d);
         end;
+      end;
+
+      imgX := passX + px * stepX;
+      imgY := passY + y * stepY;
+      outIdx := (imgY * ctx.width + imgX) * nc;
+      if wide then begin
+        pw := PWord(outp) + outIdx;
+        for c := 0 to nc - 1 do pw[c] := comp[c];
+      end else begin
+        pb := outp + outIdx;
+        for c := 0 to nc - 1 do pb[c] := Byte(comp[c] shr 8);
       end;
     end;
 
@@ -787,16 +822,52 @@ begin
   end;
 end;
 
+function Luma16(r, g, b: LongInt): Word;
+begin
+  Luma16 := Word((r * 77 + g * 150 + b * 29) shr 8);
+end;
+
+{ Convert a native-channel 16-bit pixel buffer to desired channels. }
+function ConvertChannels16(src: PWord; pixels, nativeComp, desired: LongInt): PWord;
+var
+  i, r, g, b, a: LongInt;
+  s, dptr: PWord;
+begin
+  ConvertChannels16 := GetMem(pixels * desired * 2);
+  dptr := ConvertChannels16;
+  for i := 0 to pixels - 1 do begin
+    s := src + i * nativeComp;
+    case nativeComp of
+      1: begin r := s[0]; g := r; b := r; a := 65535; end;
+      2: begin r := s[0]; g := r; b := r; a := s[1]; end;
+      3: begin r := s[0]; g := s[1]; b := s[2]; a := 65535; end;
+    else
+      begin r := s[0]; g := s[1]; b := s[2]; a := s[3]; end;
+    end;
+    case desired of
+      1: dptr[0] := Luma16(r, g, b);
+      2: begin dptr[0] := Luma16(r, g, b); dptr[1] := Word(a); end;
+      3: begin dptr[0] := Word(r); dptr[1] := Word(g); dptr[2] := Word(b); end;
+      4: begin
+        dptr[0] := Word(r); dptr[1] := Word(g);
+        dptr[2] := Word(b); dptr[3] := Word(a);
+      end;
+    end;
+    dptr := dptr + desired;
+  end;
+end;
+
 { ---- Decode driver ---- }
 
 function InternalDecode(data: PByte; len: LongInt;
-  out width, height, channels: LongInt; desiredChannels: LongInt): PByte;
+  out width, height, channels: LongInt; desiredChannels: LongInt;
+  wide: Boolean): PByte;
 var
   ctx: TPng;
-  idat, raw, out8: PByte;
+  idat, raw, outp: PByte;
   idatLen: LongInt;
   rsz: Int64;
-  produced, srcPos, pass, numPasses: LongInt;
+  produced, srcPos, pass, numPasses, elem: LongInt;
   area: Int64;
 begin
   if (desiredChannels < 0) or (desiredChannels > 4) then
@@ -807,8 +878,9 @@ begin
   ctx.inputLen := len;
   idat := nil;
   raw := nil;
-  out8 := nil;
+  outp := nil;
   InternalDecode := nil;
+  if wide then elem := 2 else elem := 1;
 
   try
     ParseChunks(ctx, True, idat, idatLen);
@@ -823,7 +895,7 @@ begin
       Die('image pixel count exceeds configured limit');
 
     area := Int64(ctx.width) * ctx.height;
-    if area * ctx.nativeComp > High(LongInt) then Die('image too large');
+    if area * ctx.nativeComp * elem > High(LongInt) then Die('image too large');
     rsz := RawSize(ctx);
     if (rsz <= 0) or (rsz > High(LongInt)) then Die('image too large');
 
@@ -834,17 +906,18 @@ begin
     produced := Inflate(ctx, raw, LongInt(rsz));
     if produced <> LongInt(rsz) then Die('decompressed size mismatch');
 
-    out8 := GetMem(LongInt(area) * ctx.nativeComp);
-    FillChar(out8^, LongInt(area) * ctx.nativeComp, 0);
+    outp := GetMem(LongInt(area) * ctx.nativeComp * elem);
+    FillChar(outp^, LongInt(area) * ctx.nativeComp * elem, 0);
 
     srcPos := 0;
     if ctx.interlace = 1 then numPasses := 7 else numPasses := 1;
     for pass := 0 to numPasses - 1 do begin
       if ctx.interlace = 1 then
-        ProcessPass(ctx, raw, srcPos, out8, AdamX[pass], AdamY[pass],
+        ProcessPass(ctx, raw, srcPos, outp, wide, AdamX[pass], AdamY[pass],
           AdamSX[pass], AdamSY[pass], PassWidth(ctx, pass), PassHeight(ctx, pass))
       else
-        ProcessPass(ctx, raw, srcPos, out8, 0, 0, 1, 1, ctx.width, ctx.height);
+        ProcessPass(ctx, raw, srcPos, outp, wide, 0, 0, 1, 1,
+          ctx.width, ctx.height);
     end;
 
     FreeMem(raw);
@@ -855,18 +928,23 @@ begin
     channels := ctx.nativeComp;
 
     if (desiredChannels = 0) or (desiredChannels = ctx.nativeComp) then begin
-      InternalDecode := out8;
-      out8 := nil;
+      InternalDecode := outp;
+      outp := nil;
     end else begin
-      InternalDecode := ConvertChannels(out8, LongInt(area), ctx.nativeComp,
-        desiredChannels);
-      FreeMem(out8);
-      out8 := nil;
+      if area * desiredChannels * elem > High(LongInt) then Die('image too large');
+      if wide then
+        InternalDecode := PByte(ConvertChannels16(PWord(outp), LongInt(area),
+          ctx.nativeComp, desiredChannels))
+      else
+        InternalDecode := ConvertChannels(outp, LongInt(area), ctx.nativeComp,
+          desiredChannels);
+      FreeMem(outp);
+      outp := nil;
     end;
   finally
     if idat <> nil then FreeMem(idat);
     if raw <> nil then FreeMem(raw);
-    if out8 <> nil then FreeMem(out8);
+    if outp <> nil then FreeMem(outp);
   end;
 end;
 
@@ -907,11 +985,30 @@ begin
   end;
   try
     PpngLoadFromMemory := InternalDecode(data, len, width, height, channels,
-      desiredChannels);
+      desiredChannels, False);
   except
     on e: Exception do begin
       gReason := e.Message;
       PpngLoadFromMemory := nil;
+    end;
+  end;
+end;
+
+function PpngLoadFromMemory16(data: PByte; len: LongInt;
+  out width, height, channels: LongInt; desiredChannels: LongInt): PWord;
+begin
+  gReason := '';
+  if (data = nil) or (len <= 0) then begin
+    gReason := 'empty input';
+    exit(nil);
+  end;
+  try
+    PpngLoadFromMemory16 := PWord(InternalDecode(data, len, width, height,
+      channels, desiredChannels, True));
+  except
+    on e: Exception do begin
+      gReason := e.Message;
+      PpngLoadFromMemory16 := nil;
     end;
   end;
 end;
@@ -931,11 +1028,38 @@ begin
   try
     try
       PpngLoad := InternalDecode(buf, len, width, height, channels,
-        desiredChannels);
+        desiredChannels, False);
     except
       on e: Exception do begin
         gReason := e.Message;
         PpngLoad := nil;
+      end;
+    end;
+  finally
+    FreeMem(buf);
+  end;
+end;
+
+function PpngLoad16(const fileName: String;
+  out width, height, channels: LongInt; desiredChannels: LongInt): PWord;
+var
+  buf: PByte;
+  len: LongInt;
+begin
+  gReason := '';
+  buf := ReadFileBytes(fileName, len);
+  if buf = nil then begin
+    gReason := 'cannot read file';
+    exit(nil);
+  end;
+  try
+    try
+      PpngLoad16 := PWord(InternalDecode(buf, len, width, height, channels,
+        desiredChannels, True));
+    except
+      on e: Exception do begin
+        gReason := e.Message;
+        PpngLoad16 := nil;
       end;
     end;
   finally
@@ -1002,6 +1126,11 @@ begin
 end;
 
 procedure PpngFree(pixels: PByte);
+begin
+  if pixels <> nil then FreeMem(pixels);
+end;
+
+procedure PpngFree16(pixels: PWord);
 begin
   if pixels <> nil then FreeMem(pixels);
 end;

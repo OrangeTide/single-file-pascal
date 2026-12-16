@@ -13,9 +13,9 @@ straight to OpenGL, a blitter, or a texture upload.
 
 Decoder for the PNG baseline: color types greyscale, greyscale+alpha,
 truecolor, truecolor+alpha, and palette; bit depths 1, 2, 4, 8, and 16; all five
-scanline filters; and Adam7 interlacing. Output is always 8 bits per channel.
-16-bit inputs are reduced to 8 bits. The loader does not write PNG files and does
-not decode APNG animation.
+scanline filters; and Adam7 interlacing. Pixels come back 8 bits per channel by
+default, or 16 bits per channel through the `PpngLoad16` entry points. The loader
+does not write PNG files and does not decode APNG animation.
 
 ## API
 
@@ -34,6 +34,14 @@ function PpngLoadFromMemory(data: PByte; len: LongInt;
   out width, height, channels: LongInt;
   desiredChannels: LongInt): PByte;
 
+function PpngLoad16(const fileName: String;
+  out width, height, channels: LongInt;
+  desiredChannels: LongInt): PWord;
+
+function PpngLoadFromMemory16(data: PByte; len: LongInt;
+  out width, height, channels: LongInt;
+  desiredChannels: LongInt): PWord;
+
 function PpngInfo(const fileName: String;
   out width, height, channels: LongInt): Boolean;
 
@@ -43,6 +51,7 @@ function PpngInfoFromMemory(data: PByte; len: LongInt;
 procedure PpngSetLimits(maxWidth, maxHeight, maxPixels: LongInt);
 
 procedure PpngFree(pixels: PByte);
+procedure PpngFree16(pixels: PWord);
 
 function PpngFailureReason: String;
 ```
@@ -108,6 +117,28 @@ begin
   { pixels now holds w*h*4 bytes of RGBA }
   UploadTexture(pixels, w, h);
   PpngFree(pixels);
+end;
+```
+
+### 16 bits per channel
+
+`PpngLoad16` and `PpngLoadFromMemory16` are the same as the 8-bit loaders but
+return a `PWord` buffer of `width * height * channels` 16-bit samples in host
+byte order, so a 16-bit PNG keeps its full precision. `desiredChannels` works
+exactly as above. Samples narrower than 16 bits are expanded to the full range:
+an 8-bit sample becomes `(v shl 8) or v`, so 255 maps to 65535, not 65280, and
+palette entries expand the same way. Alpha the file does not carry is filled with
+65535. Free the result with `PpngFree16`.
+
+```pascal
+var
+  pixels: PWord;
+  w, h, n: LongInt;
+begin
+  pixels := PpngLoad16('height.png', w, h, n, 1);  { 16-bit greyscale }
+  if pixels = nil then Halt(1);
+  { pixels holds w*h Word samples }
+  PpngFree16(pixels);
 end;
 ```
 
@@ -194,9 +225,9 @@ netpbm (`pnmtopng`). The committed `tests/data/*.ppm` and `*.pgm` files are the
 ground truth; the encoders only tag and compress the same samples. The corpus
 exercises every colour type, bit depths 1 through 16, all five scanline filters,
 interlaced and non-interlaced layout, all three DEFLATE block types, every
-transparency form (palette, greyscale, and truecolor `tRNS`), the
-channel-conversion paths, and the failure paths (missing file, bad signature,
-truncated data, corrupt data).
+transparency form (palette, greyscale, and truecolor `tRNS`), both the 8-bit and
+16-bit output paths, the channel-conversion paths, and the failure paths
+(missing file, bad signature, truncated data, corrupt data).
 
 The decoder is also mutation-fuzzed. `make fuzz` takes the corpus as seeds,
 mutates copies, and feeds them to the loader, checking that no input causes a
