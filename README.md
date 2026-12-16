@@ -207,6 +207,13 @@ extraction rather than being rejected at the CRC check. Runs are deterministic
 runs the same under valgrind to catch invalid memory access that does not crash
 on its own.
 
+All multi-byte values the decoder reads (chunk lengths and CRCs, zlib fields,
+16-bit samples, `tRNS` keys) are assembled from individual bytes rather than
+reinterpreted from memory, so decoding does not depend on the host byte order,
+and sizes use fixed-width integers. To confirm this holds in practice, CI runs
+the full test suite on a big-endian 64-bit target (s390x) and a 32-bit target
+(armv7) under QEMU, in addition to the native x86_64 run.
+
 ## License
 
 Machine-written code, placed in the public domain.

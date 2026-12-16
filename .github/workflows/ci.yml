@@ -80,3 +80,34 @@ jobs:
         run: |
           mkdir -p build
           fpc -Mobjfpc -Sh -O2 -vw -Fu. -FUbuild -FEbuild tests/test_ppng.pas
+
+  # Run the real test suite on a big-endian 64-bit arch (s390x) and a 32-bit
+  # arch (armv7) under QEMU, so byte-order and word-size assumptions are checked
+  # on hardware shapes the other jobs never exercise. Debian ships FPC for both.
+  cross-arch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: s390x            # 64-bit, big-endian
+            platform: linux/s390x
+          - arch: armv7            # 32-bit, little-endian
+            platform: linux/arm/v7
+    steps:
+      - uses: actions/checkout@v6
+      - name: Register QEMU binfmt handlers
+        run: docker run --rm --privileged tonistiigi/binfmt:qemu-v8.1.5 --install all
+      - name: Build and test under ${{ matrix.arch }}
+        run: |
+          docker run --rm --platform ${{ matrix.platform }} -v "$PWD":/src \
+            debian:bookworm-slim bash -c '
+              set -e
+              apt-get update -q
+              DEBIAN_FRONTEND=noninteractive apt-get install -y \
+                fpc make imagemagick netpbm
+              echo "arch: $(dpkg --print-architecture), fpc: $(fpc -iV)"
+              cp -r /src /work && cd /work
+              rm -rf build tests/data/*.png tests/data/.generated
+              make test'
