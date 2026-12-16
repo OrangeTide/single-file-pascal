@@ -50,6 +50,18 @@ function PpngInfoFromMemory(data: PByte; len: LongInt;
   affected, so you can still read a rejected image's dimensions. }
 procedure PpngSetLimits(maxWidth, maxHeight, maxPixels: LongInt);
 
+{ Flip the decoded image vertically, so the first output row is the bottom row
+  of the image. Off by default. The setting is per-thread and applies to later
+  PpngLoad, PpngLoadFromMemory, and the 16-bit loaders. Useful for APIs such as
+  OpenGL whose textures start at the bottom-left. PpngInfo is not affected. }
+procedure PpngSetFlipVertically(flip: Boolean);
+
+{ Premultiply each colour channel by its alpha when the output has an alpha
+  channel (2 or 4 channels). Off by default. The setting is per-thread and
+  applies to later PpngLoad, PpngLoadFromMemory, and the 16-bit loaders. Output
+  with no alpha channel (1 or 3 channels) is unaffected. }
+procedure PpngSetPremultiplyAlpha(premultiply: Boolean);
+
 { Free a buffer returned by PpngLoad or PpngLoadFromMemory. nil is allowed. }
 procedure PpngFree(pixels: PByte);
 
@@ -134,6 +146,8 @@ type
 threadvar
   gReason: String;
   gMaxWidth, gMaxHeight, gMaxPixels: LongInt;  { 0 = no limit }
+  gFlipVertical: Boolean;
+  gPremultiply: Boolean;
 
 var
   crcTable: array[0..255] of LongWord;
@@ -738,6 +752,7 @@ begin
 
       imgX := passX + px * stepX;
       imgY := passY + y * stepY;
+      if gFlipVertical then imgY := (ctx.height - 1) - imgY;
       outIdx := (imgY * ctx.width + imgX) * nc;
       if wide then begin
         pw := PWord(outp) + outIdx;
@@ -857,6 +872,39 @@ begin
   end;
 end;
 
+{ ---- Alpha premultiplication ---- }
+
+{ Multiply each colour channel by alpha in place. channels is 2 (grey+alpha) or
+  4 (rgba); the alpha sample is the last channel. Rounds to nearest. }
+procedure PremultiplyAlpha8(buf: PByte; pixels, channels: LongInt);
+var
+  i, c, a: LongInt;
+  p: PByte;
+begin
+  p := buf;
+  for i := 0 to pixels - 1 do begin
+    a := p[channels - 1];
+    for c := 0 to channels - 2 do
+      p[c] := Byte((LongInt(p[c]) * a + 127) div 255);
+    p := p + channels;
+  end;
+end;
+
+procedure PremultiplyAlpha16(buf: PWord; pixels, channels: LongInt);
+var
+  i, c: LongInt;
+  a: Int64;
+  p: PWord;
+begin
+  p := buf;
+  for i := 0 to pixels - 1 do begin
+    a := p[channels - 1];
+    for c := 0 to channels - 2 do
+      p[c] := Word((Int64(p[c]) * a + 32767) div 65535);
+    p := p + channels;
+  end;
+end;
+
 { ---- Decode driver ---- }
 
 function InternalDecode(data: PByte; len: LongInt;
@@ -867,7 +915,7 @@ var
   idat, raw, outp: PByte;
   idatLen: LongInt;
   rsz: Int64;
-  produced, srcPos, pass, numPasses, elem: LongInt;
+  produced, srcPos, pass, numPasses, elem, finalCh: LongInt;
   area: Int64;
 begin
   if (desiredChannels < 0) or (desiredChannels > 4) then
@@ -940,6 +988,17 @@ begin
           desiredChannels);
       FreeMem(outp);
       outp := nil;
+    end;
+
+    if gPremultiply then begin
+      finalCh := desiredChannels;
+      if finalCh = 0 then finalCh := ctx.nativeComp;
+      if (finalCh = 2) or (finalCh = 4) then begin
+        if wide then
+          PremultiplyAlpha16(PWord(InternalDecode), LongInt(area), finalCh)
+        else
+          PremultiplyAlpha8(InternalDecode, LongInt(area), finalCh);
+      end;
     end;
   finally
     if idat <> nil then FreeMem(idat);
@@ -1123,6 +1182,16 @@ begin
   gMaxWidth := maxWidth;
   gMaxHeight := maxHeight;
   gMaxPixels := maxPixels;
+end;
+
+procedure PpngSetFlipVertically(flip: Boolean);
+begin
+  gFlipVertical := flip;
+end;
+
+procedure PpngSetPremultiplyAlpha(premultiply: Boolean);
+begin
+  gPremultiply := premultiply;
 end;
 
 procedure PpngFree(pixels: PByte);

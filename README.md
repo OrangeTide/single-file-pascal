@@ -50,6 +50,9 @@ function PpngInfoFromMemory(data: PByte; len: LongInt;
 
 procedure PpngSetLimits(maxWidth, maxHeight, maxPixels: LongInt);
 
+procedure PpngSetFlipVertically(flip: Boolean);
+procedure PpngSetPremultiplyAlpha(premultiply: Boolean);
+
 procedure PpngFree(pixels: PByte);
 procedure PpngFree16(pixels: PWord);
 
@@ -142,6 +145,31 @@ begin
 end;
 ```
 
+### Flipping and premultiplying
+
+Two per-thread switches change how later loads produce their pixels. Both are
+off by default, apply to the 8-bit and 16-bit loaders alike, and do not affect
+`PpngInfo`.
+
+```pascal
+PpngSetFlipVertically(True);    { first output row is the bottom of the image }
+PpngSetPremultiplyAlpha(True);  { colour channels scaled by alpha }
+```
+
+`PpngSetFlipVertically` reverses the row order, so the first row of the returned
+buffer is the bottom row of the image. This suits APIs such as OpenGL whose
+textures start at the bottom-left corner.
+
+`PpngSetPremultiplyAlpha` multiplies each colour channel by that pixel's alpha,
+rounding to nearest, when the returned buffer has an alpha channel (2 or 4
+channels). The alpha channel itself is left unchanged. Output with no alpha (1
+or 3 channels) is untouched. Premultiplied alpha is what a "source over"
+compositing pass expects, so this saves a per-pixel multiply at blend time.
+
+A switch stays set until you change it, so turn one off again when you no longer
+want it. Because the state is per thread, a thread that never calls these keeps
+the default behaviour.
+
 ### Querying size without decoding
 
 `PpngInfo` and `PpngInfoFromMemory` read only the header and report `width`,
@@ -226,8 +254,9 @@ ground truth; the encoders only tag and compress the same samples. The corpus
 exercises every colour type, bit depths 1 through 16, all five scanline filters,
 interlaced and non-interlaced layout, all three DEFLATE block types, every
 transparency form (palette, greyscale, and truecolor `tRNS`), both the 8-bit and
-16-bit output paths, the channel-conversion paths, and the failure paths
-(missing file, bad signature, truncated data, corrupt data).
+16-bit output paths, the channel-conversion paths, the vertical-flip and
+premultiplied-alpha options, and the failure paths (missing file, bad signature,
+truncated data, corrupt data).
 
 The decoder is also mutation-fuzzed. `make fuzz` takes the corpus as seeds,
 mutates copies, and feeds them to the loader, checking that no input causes a

@@ -531,6 +531,139 @@ begin
   end;
 end;
 
+{ ---- Vertical flip ---- }
+
+{ A flipped decode must equal the normal decode with its rows reversed. }
+procedure CheckFlip;
+var
+  a, b: PByte;
+  w, h, n, wf, hf, nf, x, y, c: LongInt;
+  ok: Boolean;
+begin
+  a := PpngLoad(dataDir + 'rgb8.png', w, h, n, 3);
+  if a = nil then begin Fail('flip vertical', PpngFailureReason); exit; end;
+  PpngSetFlipVertically(True);
+  b := PpngLoad(dataDir + 'rgb8.png', wf, hf, nf, 3);
+  PpngSetFlipVertically(False);
+  if b = nil then begin PpngFree(a); Fail('flip vertical', PpngFailureReason); exit; end;
+  try
+    ok := (w = wf) and (h = hf) and (n = nf);
+    if ok then
+      for y := 0 to h - 1 do
+        for x := 0 to w - 1 do
+          for c := 0 to n - 1 do
+            if a[(y * w + x) * n + c] <> b[((h - 1 - y) * w + x) * n + c] then
+              ok := False;
+    if ok then Pass('flip vertical')
+    else Fail('flip vertical', 'flipped rows do not match the reverse of normal');
+  finally
+    PpngFree(a); PpngFree(b);
+  end;
+end;
+
+{ Flip must also work on an interlaced image and on the 16-bit path. }
+procedure CheckFlipInterlaced16;
+var
+  a, b: PWord;
+  w, h, n, wf, hf, nf, x, y, c: LongInt;
+  ok: Boolean;
+begin
+  a := PpngLoad16(dataDir + 'interlaced.png', w, h, n, 3);
+  if a = nil then begin Fail('flip interlaced16', PpngFailureReason); exit; end;
+  PpngSetFlipVertically(True);
+  b := PpngLoad16(dataDir + 'interlaced.png', wf, hf, nf, 3);
+  PpngSetFlipVertically(False);
+  if b = nil then begin PpngFree16(a); Fail('flip interlaced16', PpngFailureReason); exit; end;
+  try
+    ok := (w = wf) and (h = hf) and (n = nf);
+    if ok then
+      for y := 0 to h - 1 do
+        for x := 0 to w - 1 do
+          for c := 0 to n - 1 do
+            if a[(y * w + x) * n + c] <> b[((h - 1 - y) * w + x) * n + c] then
+              ok := False;
+    if ok then Pass('flip interlaced16')
+    else Fail('flip interlaced16', 'flipped rows do not match');
+  finally
+    PpngFree16(a); PpngFree16(b);
+  end;
+end;
+
+{ ---- Premultiplied alpha ---- }
+
+procedure CheckPremultiply;
+var
+  pix: PByte;
+  w, h, n, px, c, a, want, got: LongInt;
+  col, alp: TPnm;
+  ok: Boolean;
+begin
+  if not LoadPnm(dataDir + 'rgb.ppm', col) then begin
+    Fail('premultiply', 'no colour truth'); exit;
+  end;
+  if not LoadPnm(dataDir + 'alpha.pgm', alp) then begin
+    Fail('premultiply', 'no alpha truth'); exit;
+  end;
+  PpngSetPremultiplyAlpha(True);
+  pix := PpngLoad(dataDir + 'rgba8.png', w, h, n, 4);
+  PpngSetPremultiplyAlpha(False);
+  if pix = nil then begin Fail('premultiply', PpngFailureReason); exit; end;
+  try
+    ok := True;
+    for px := 0 to w * h - 1 do begin
+      a := Expected8(alp.samples[px], alp.maxval);
+      for c := 0 to 2 do begin
+        want := (LongInt(Expected8(col.samples[px * 3 + c], col.maxval)) * a + 127) div 255;
+        got := pix[px * 4 + c];
+        if got <> want then ok := False;
+      end;
+      if pix[px * 4 + 3] <> a then ok := False;  { alpha itself is unchanged }
+    end;
+    if ok then Pass('premultiply alpha')
+    else Fail('premultiply alpha', 'wrong premultiplied value');
+  finally
+    PpngFree(pix);
+  end;
+end;
+
+procedure CheckPremultiply16;
+var
+  pix: PWord;
+  w, h, n, px, c: LongInt;
+  col, alp: TPnm;
+  a: Int64;
+  want, got: Word;
+  ok: Boolean;
+begin
+  if not LoadPnm(dataDir + 'rgb.ppm', col) then begin
+    Fail('premultiply16', 'no colour truth'); exit;
+  end;
+  if not LoadPnm(dataDir + 'alpha.pgm', alp) then begin
+    Fail('premultiply16', 'no alpha truth'); exit;
+  end;
+  PpngSetPremultiplyAlpha(True);
+  pix := PpngLoad16(dataDir + 'rgba8.png', w, h, n, 4);
+  PpngSetPremultiplyAlpha(False);
+  if pix = nil then begin Fail('premultiply16', PpngFailureReason); exit; end;
+  try
+    ok := True;
+    for px := 0 to w * h - 1 do begin
+      a := Expected16(alp.samples[px], alp.maxval);
+      for c := 0 to 2 do begin
+        want := Word((Int64(Expected16(col.samples[px * 3 + c], col.maxval)) * a
+          + 32767) div 65535);
+        got := pix[px * 4 + c];
+        if got <> want then ok := False;
+      end;
+      if pix[px * 4 + 3] <> Expected16(alp.samples[px], alp.maxval) then ok := False;
+    end;
+    if ok then Pass('premultiply16 alpha')
+    else Fail('premultiply16 alpha', 'wrong premultiplied value');
+  finally
+    PpngFree16(pix);
+  end;
+end;
+
 { ---- Main ---- }
 
 begin
@@ -580,6 +713,11 @@ begin
   CheckImage16('16:interlaced', 'interlaced.png', 'rgb.ppm', '', 3, 3);
   CheckRgb16ToGrey16;
   CheckGray8ToRgba16;
+
+  CheckFlip;
+  CheckFlipInterlaced16;
+  CheckPremultiply;
+  CheckPremultiply16;
 
   CheckInfo;
   CheckFromMemory;

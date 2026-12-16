@@ -228,6 +228,10 @@ begin
       end;
     end;
 
+    { Exercise the flip and premultiply options on both output paths. }
+    PpngSetFlipVertically(Rnd and 1 = 1);
+    PpngSetPremultiplyAlpha(Rnd and 1 = 1);
+
     req := RndMod(5);
     if Rnd and 1 = 0 then begin
       pix := PpngLoadFromMemory(work, workLen, w, h, n, req);
