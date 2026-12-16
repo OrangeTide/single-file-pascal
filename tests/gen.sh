@@ -26,6 +26,29 @@ $CONVERT rgb.ppm alpha.pgm -alpha off -compose CopyOpacity -composite \
 $CONVERT rgb.ppm atrns.pgm -alpha off -compose CopyOpacity -composite \
   PNG8:paltrns.png
 
+# Colour-key transparency (tRNS) for truecolour and greyscale.
+# Truecolour: convert emits colour type 2 plus tRNS directly, marking pure
+# black (the pixel at row 1, column 0 of rgb.ppm) transparent.
+$CONVERT rgb.ppm -transparent 'rgb(0,0,0)' -define png:color-type=2 ct2trns.png
+
+# Greyscale: convert will not emit a grey colour-key, so inject a tRNS chunk
+# (grey level 85 transparent) into a plain type-0 PNG. A PNG chunk CRC is the
+# standard CRC-32, which gzip also computes, so take it from a gzip trailer
+# (stored little-endian there, emitted big-endian here). Escapes are octal so
+# that a POSIX printf (dash) handles them, since \x is a bash extension.
+$CONVERT gray.pgm -depth 8 -define png:color-type=0 gtmp.png
+trns_crc_be() {
+  printf "$1" | gzip -c | tail -c8 | head -c4 | od -An -tu1 \
+    | awk '{printf "\\%03o\\%03o\\%03o\\%03o", $4, $3, $2, $1}'
+}
+gdata='\164\122\116\123\000\125'   # "tRNS" + grey level 85
+gcrc="$(trns_crc_be "$gdata")"
+gins=$(( $(grep -abo IDAT gtmp.png | head -1 | cut -d: -f1) - 4 ))
+head -c "$gins" gtmp.png > gtrns.png
+printf '\000\000\000\002'"$gdata$gcrc" >> gtrns.png
+tail -c +$((gins + 1)) gtmp.png >> gtrns.png
+rm -f gtmp.png
+
 # Sub-8-bit greyscale (bit depths 1, 2, 4).
 $CONVERT gray1.pgm -depth 1 gray1.png
 $CONVERT gray2.pgm -depth 2 gray2.png

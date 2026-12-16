@@ -381,6 +381,8 @@ begin
   CheckImage('pal8',       'pal8.png',       'rgb.ppm',    '', 3, 3);
   CheckImage('rgba8',      'rgba8.png',      'rgb.ppm',    'alpha.pgm', 4, 4);
   CheckImage('paltrns',    'paltrns.png',    'rgb.ppm',    'atrns.pgm', 4, 4);
+  CheckImage('ct2trns',    'ct2trns.png',    'rgb.ppm',    'ct2a.pgm', 4, 4);
+  CheckImage('gtrns',      'gtrns.png',      'gray.pgm',   'gtrnsa.pgm', 2, 2);
   CheckImage('gray1',      'gray1.png',      'gray1.pgm',  '', 1, 1);
   CheckImage('gray2',      'gray2.png',      'gray2.pgm',  '', 1, 1);
   CheckImage('gray4',      'gray4.png',      'gray4.pgm',  '', 1, 1);

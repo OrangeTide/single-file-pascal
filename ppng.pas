@@ -93,6 +93,10 @@ type
     trns: array[0..255] of Byte;
     trnsCount: LongInt;
     hasTrns: Boolean;
+    { Colour-key transparency for greyscale and truecolour (tRNS). The key is
+      held at the image's native sample precision. }
+    hasColorKey: Boolean;
+    keyR, keyG, keyB: LongWord;
     { Compressed-stream bit reader (DEFLATE). }
     src: PByte;
     srcPos, srcEnd: LongInt;
@@ -510,13 +514,26 @@ begin
         ctx.palB[i] := ctx.input[dataOff + i * 3 + 2];
       end;
     end else if TypeIs(pos + 4, 'tRNS') then begin
-      if ctx.colorType = 3 then begin
-        if clen > 256 then Die('bad tRNS length');
-        ctx.trnsCount := clen;
-        for i := 0 to clen - 1 do ctx.trns[i] := ctx.input[dataOff + i];
-        ctx.hasTrns := True;
+      case ctx.colorType of
+        0: begin
+          if clen < 2 then Die('bad tRNS length');
+          ctx.keyR := (LongWord(ctx.input[dataOff]) shl 8) or ctx.input[dataOff + 1];
+          ctx.hasColorKey := True;
+        end;
+        2: begin
+          if clen < 6 then Die('bad tRNS length');
+          ctx.keyR := (LongWord(ctx.input[dataOff]) shl 8) or ctx.input[dataOff + 1];
+          ctx.keyG := (LongWord(ctx.input[dataOff + 2]) shl 8) or ctx.input[dataOff + 3];
+          ctx.keyB := (LongWord(ctx.input[dataOff + 4]) shl 8) or ctx.input[dataOff + 5];
+          ctx.hasColorKey := True;
+        end;
+        3: begin
+          if clen > 256 then Die('bad tRNS length');
+          ctx.trnsCount := clen;
+          for i := 0 to clen - 1 do ctx.trns[i] := ctx.input[dataOff + i];
+          ctx.hasTrns := True;
+        end;
       end;
-      { tRNS for greyscale and truecolour (colour-key) is not applied. }
     end else if TypeIs(pos + 4, 'IDAT') then begin
       if not haveIhdr then Die('IDAT before IHDR');
       if not wantPixels then begin
@@ -536,8 +553,8 @@ begin
 
   { Decide the reported channel count now that tRNS is known. }
   case ctx.colorType of
-    0: ctx.nativeComp := 1;
-    2: ctx.nativeComp := 3;
+    0: if ctx.hasColorKey then ctx.nativeComp := 2 else ctx.nativeComp := 1;
+    2: if ctx.hasColorKey then ctx.nativeComp := 4 else ctx.nativeComp := 3;
     3: if ctx.hasTrns then ctx.nativeComp := 4 else ctx.nativeComp := 3;
     4: ctx.nativeComp := 2;
     6: ctx.nativeComp := 4;
@@ -621,6 +638,7 @@ var
   filt: LongInt;
   cur, prev: PByte;
   d: LongInt;
+  sampR, sampG, sampB: LongWord;
 begin
   if (passW <= 0) or (passH <= 0) then exit;
   d := ctx.bitDepth;
@@ -640,11 +658,25 @@ begin
       imgY := passY + y * stepY;
       outIdx := (imgY * ctx.width + imgX) * ctx.nativeComp;
       case ctx.colorType of
-        0: out8[outIdx] := Scale8(GetSample(cur, px, d), d);
+        0: begin
+          sampG := GetSample(cur, px, d);
+          out8[outIdx] := Scale8(sampG, d);
+          if ctx.hasColorKey then
+            if sampG = ctx.keyR then out8[outIdx + 1] := 0
+            else out8[outIdx + 1] := 255;
+        end;
         2: begin
-          out8[outIdx] := Scale8(GetSample(cur, px * 3, d), d);
-          out8[outIdx + 1] := Scale8(GetSample(cur, px * 3 + 1, d), d);
-          out8[outIdx + 2] := Scale8(GetSample(cur, px * 3 + 2, d), d);
+          sampR := GetSample(cur, px * 3, d);
+          sampG := GetSample(cur, px * 3 + 1, d);
+          sampB := GetSample(cur, px * 3 + 2, d);
+          out8[outIdx] := Scale8(sampR, d);
+          out8[outIdx + 1] := Scale8(sampG, d);
+          out8[outIdx + 2] := Scale8(sampB, d);
+          if ctx.hasColorKey then
+            if (sampR = ctx.keyR) and (sampG = ctx.keyG) and (sampB = ctx.keyB) then
+              out8[outIdx + 3] := 0
+            else
+              out8[outIdx + 3] := 255;
         end;
         3: begin
           idx := LongInt(GetSample(cur, px, d));

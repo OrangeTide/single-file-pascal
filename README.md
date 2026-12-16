@@ -62,9 +62,12 @@ Both functions set three `out` parameters:
 
 - `width`, `height`: the image size in pixels.
 - `channels`: the channel count the file holds natively, before any conversion.
-  Greyscale is 1, greyscale+alpha is 2, truecolor is 3, truecolor+alpha is 4. A
-  palette image reports 3, or 4 when the file carries a `tRNS` transparency
-  chunk.
+  Greyscale is 1, greyscale+alpha is 2, truecolor is 3, truecolor+alpha is 4,
+  and palette is 3. A `tRNS` transparency chunk adds an alpha channel, so a
+  greyscale image with `tRNS` reports 2 and a truecolor or palette image with
+  `tRNS` reports 4. For greyscale and truecolor the chunk gives a single
+  colour-key: pixels that match it exactly come back with alpha 0, all others
+  with alpha 255.
 
 On failure both return `nil`, leave the `out` parameters untouched, and set a
 message you can retrieve with `PpngFailureReason`.
@@ -169,7 +172,8 @@ Generating the corpus needs ImageMagick (`convert`) and, for two extra files,
 netpbm (`pnmtopng`). The committed `tests/data/*.ppm` and `*.pgm` files are the
 ground truth; the encoders only tag and compress the same samples. The corpus
 exercises every colour type, bit depths 1 through 16, all five scanline filters,
-interlaced and non-interlaced layout, all three DEFLATE block types, the
+interlaced and non-interlaced layout, all three DEFLATE block types, every
+transparency form (palette, greyscale, and truecolor `tRNS`), the
 channel-conversion paths, and the failure paths (missing file, bad signature,
 truncated data, corrupt data).
 
