@@ -778,7 +778,9 @@ begin
       PremultiplyAlpha8(DecodeFirstFrame, ctx.width * ctx.height, finalCh);
     width := ctx.width;
     height := ctx.height;
-    channels := finalCh;
+    { Report the native channel count, as ppng does: the caller already knows
+      the forced count it asked for. }
+    if ctx.hasAlpha then channels := 4 else channels := 3;
   finally
     FreeContext(ctx);
   end;
