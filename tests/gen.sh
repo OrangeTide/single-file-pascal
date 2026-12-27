@@ -78,3 +78,33 @@ if command -v pnmtopng >/dev/null 2>&1; then
 fi
 
 echo "generated $(ls *.png | wc -l) PNG files in $(pwd)"
+
+# ---- GIF corpus (for pgif) ----
+#
+# GIF stores at most 256 palette colours with no loss, so each source here has
+# few enough colours that convert reproduces its samples exactly. The PNM files
+# stay the ground truth the test program checks against.
+
+# Basic colour and greyscale, both GIF89a.
+$CONVERT rgb.ppm  rgb.gif
+$CONVERT gray.pgm gray.gif
+
+# The same colour image interlaced, to exercise the four-pass row order. The
+# test decodes both and checks that they match.
+$CONVERT big.ppm              big.gif
+$CONVERT big.ppm -interlace GIF bigi.gif
+
+# A transparent colour: pure blue (the pixel at row 0, column 2 of rgb.ppm) is
+# marked transparent, so the decoder must report an alpha channel.
+$CONVERT rgb.ppm -transparent 'rgb(0,0,255)' trans.gif
+
+# A three-frame animation with a known delay and loop count. Frame order is
+# rgb, gray, rgb; the test checks the composited frames and the metadata.
+$CONVERT -delay 7 -loop 2 rgb.ppm gray.pgm rgb.ppm anim.gif
+
+# A GIF87a copy of rgb.gif: flip the version byte '9' to '7' in place. The
+# decoder must accept both versions.
+cp rgb.gif rgb87.gif
+printf '7' | dd of=rgb87.gif bs=1 seek=4 count=1 conv=notrunc 2>/dev/null
+
+echo "generated $(ls *.gif | wc -l) GIF files in $(pwd)"

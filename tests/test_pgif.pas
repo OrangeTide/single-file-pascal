@@ -1,0 +1,695 @@
+{ SPDX-License-Identifier: Unlicense OR CC0-1.0 }
+program test_pgif;
+{** Test runner for the pgif GIF loader.
+  Decodes each GIF in tests/data and checks the result against the committed
+  PNM source that the GIF was generated from, the way test_ppng does. GIF keeps
+  up to 256 palette colours losslessly, so the encoder reproduces the PNM
+  samples exactly. A few checks build GIF bytes in memory to exercise frame
+  compositing, transparency, and disposal without depending on an encoder.
+  Exits non-zero if any check fails. }
+
+{$mode objfpc}{$H+}
+
+uses SysUtils, Classes, pgif;
+
+{ ---- Globals ---- }
+
+var
+  dataDir: String;
+  passCount: LongInt = 0;
+  failCount: LongInt = 0;
+
+{ ---- Reporting ---- }
+
+procedure Pass(const name: String);
+begin
+  Inc(passCount);
+  WriteLn('ok   ', name);
+end;
+
+procedure Fail(const name, why: String);
+begin
+  Inc(failCount);
+  WriteLn('FAIL ', name, ': ', why);
+end;
+
+{ ---- Ground-truth PNM reader (ASCII P2 and P3) ---- }
+
+type
+  TPnm = record
+    width, height, channels: LongInt;
+    maxval: LongInt;
+    samples: array of Word;   { width*height*channels, row major }
+  end;
+
+function LoadPnm(const path: String; out pnm: TPnm): Boolean;
+var
+  text: String;
+  sl: TStringList;
+  toks: array of String;
+  f: TextFile;
+  line, tok: String;
+  i, n, count: LongInt;
+begin
+  Result := False;
+  pnm.channels := 0;
+  if not FileExists(path) then exit;
+  text := '';
+  AssignFile(f, path);
+  Reset(f);
+  while not Eof(f) do begin
+    ReadLn(f, line);
+    i := Pos('#', line);
+    if i > 0 then line := Copy(line, 1, i - 1);
+    text := text + ' ' + line;
+  end;
+  CloseFile(f);
+
+  sl := TStringList.Create;
+  try
+    sl.Delimiter := ' ';
+    sl.StrictDelimiter := False;
+    sl.DelimitedText := text;
+    SetLength(toks, 0);
+    for i := 0 to sl.Count - 1 do begin
+      tok := Trim(sl[i]);
+      if tok <> '' then begin
+        SetLength(toks, Length(toks) + 1);
+        toks[High(toks)] := tok;
+      end;
+    end;
+  finally
+    sl.Free;
+  end;
+
+  if Length(toks) < 4 then exit;
+  if toks[0] = 'P2' then pnm.channels := 1
+  else if toks[0] = 'P3' then pnm.channels := 3
+  else exit;
+  pnm.width := StrToIntDef(toks[1], 0);
+  pnm.height := StrToIntDef(toks[2], 0);
+  pnm.maxval := StrToIntDef(toks[3], 0);
+  if (pnm.width <= 0) or (pnm.height <= 0) or (pnm.maxval <= 0) then exit;
+
+  count := pnm.width * pnm.height * pnm.channels;
+  if Length(toks) - 4 < count then exit;
+  SetLength(pnm.samples, count);
+  for n := 0 to count - 1 do
+    pnm.samples[n] := Word(StrToIntDef(toks[4 + n], 0));
+  Result := True;
+end;
+
+{ Rec. 601 luma, the same integer approximation the loader uses. }
+function Luma(r, g, b: Byte): Byte;
+begin
+  Result := Byte((LongInt(r) * 77 + LongInt(g) * 150 + LongInt(b) * 29) shr 8);
+end;
+
+{ ---- Whole-file reader ---- }
+
+function ReadWholeFile(const path: String; out len: LongInt): PByte;
+var
+  ms: TMemoryStream;
+begin
+  Result := nil;
+  len := 0;
+  if not FileExists(path) then exit;
+  ms := TMemoryStream.Create;
+  try
+    ms.LoadFromFile(path);
+    len := ms.Size;
+    if len > 0 then begin
+      Result := GetMem(len);
+      Move(ms.Memory^, Result^, len);
+    end;
+  finally
+    ms.Free;
+  end;
+end;
+
+{ ---- Decode-and-compare against a colour or grey PNM ---- }
+
+{ Compare a decoded GIF's first frame against a PNM. The GIF frame is opaque, so
+  the decoder reports colCh channels, and desired forces the output width. For a
+  P2 (grey) source the expected colour is the grey value in all three channels,
+  matching how GIF stores a grey as an r=g=b palette entry. }
+procedure CheckImage(const name, gifFile, pnmFile: String;
+  desired, nativeChannels: LongInt);
+var
+  pix: PByte;
+  w, h, n, px, c: LongInt;
+  src: TPnm;
+  r, g, b, want, got: Byte;
+begin
+  if not LoadPnm(dataDir + pnmFile, src) then begin
+    Fail(name, 'cannot read ground truth ' + pnmFile);
+    exit;
+  end;
+  pix := PgifLoad(dataDir + gifFile, w, h, n, desired);
+  if pix = nil then begin
+    Fail(name, 'load returned nil: ' + PgifFailureReason);
+    exit;
+  end;
+  try
+    if (w <> src.width) or (h <> src.height) then begin
+      Fail(name, Format('size %dx%d, expected %dx%d',
+        [w, h, src.width, src.height]));
+      exit;
+    end;
+    if n <> nativeChannels then begin
+      Fail(name, Format('native channels %d, expected %d', [n, nativeChannels]));
+      exit;
+    end;
+    for px := 0 to w * h - 1 do begin
+      if src.channels = 1 then begin
+        r := Byte(src.samples[px]); g := r; b := r;
+      end else begin
+        r := Byte(src.samples[px * 3]);
+        g := Byte(src.samples[px * 3 + 1]);
+        b := Byte(src.samples[px * 3 + 2]);
+      end;
+      for c := 0 to desired - 1 do begin
+        case desired of
+          1: want := Luma(r, g, b);
+          2: if c = 0 then want := Luma(r, g, b) else want := 255;
+          3: if c = 0 then want := r else if c = 1 then want := g else want := b;
+        else
+          if c = 0 then want := r
+          else if c = 1 then want := g
+          else if c = 2 then want := b
+          else want := 255;
+        end;
+        got := pix[px * desired + c];
+        if got <> want then begin
+          Fail(name, Format('pixel %d chan %d: got %d, want %d',
+            [px, c, got, want]));
+          exit;
+        end;
+      end;
+    end;
+    Pass(name);
+  finally
+    PgifFree(pix);
+  end;
+end;
+
+{ ---- Interlace: interlaced and non-interlaced decodes must match ---- }
+
+procedure CheckInterlace;
+var
+  a, b: PByte;
+  w, h, n, wf, hf, nf, i: LongInt;
+  ok: Boolean;
+begin
+  { desired 4 forces a four-channel buffer; n returns the native count (3). }
+  a := PgifLoad(dataDir + 'big.gif', w, h, n, 4);
+  if a = nil then begin Fail('interlace', PgifFailureReason); exit; end;
+  b := PgifLoad(dataDir + 'bigi.gif', wf, hf, nf, 4);
+  if b = nil then begin PgifFree(a); Fail('interlace', PgifFailureReason); exit; end;
+  try
+    ok := (w = wf) and (h = hf) and (n = nf);
+    if ok then
+      for i := 0 to w * h * 4 - 1 do
+        if a[i] <> b[i] then ok := False;
+    if ok then Pass('interlace')
+    else Fail('interlace', 'interlaced decode differs from non-interlaced');
+  finally
+    PgifFree(a); PgifFree(b);
+  end;
+end;
+
+{ ---- Transparency ---- }
+
+{ trans.gif marks pure blue transparent. That pixel must come back with alpha 0;
+  every other pixel keeps its colour and alpha 255. }
+procedure CheckTransparent;
+var
+  pix: PByte;
+  w, h, n, px: LongInt;
+  src: TPnm;
+  r, g, b: Byte;
+  isKey: Boolean;
+  ok: Boolean;
+begin
+  if not LoadPnm(dataDir + 'rgb.ppm', src) then begin
+    Fail('transparent', 'no ground truth'); exit;
+  end;
+  pix := PgifLoad(dataDir + 'trans.gif', w, h, n, 0);
+  if pix = nil then begin Fail('transparent', PgifFailureReason); exit; end;
+  try
+    if n <> 4 then begin
+      Fail('transparent', Format('native channels %d, expected 4', [n]));
+      exit;
+    end;
+    ok := True;
+    for px := 0 to w * h - 1 do begin
+      r := Byte(src.samples[px * 3]);
+      g := Byte(src.samples[px * 3 + 1]);
+      b := Byte(src.samples[px * 3 + 2]);
+      isKey := (r = 0) and (g = 0) and (b = 255);
+      if isKey then begin
+        if pix[px * 4 + 3] <> 0 then ok := False;
+      end else begin
+        if (pix[px * 4] <> r) or (pix[px * 4 + 1] <> g)
+          or (pix[px * 4 + 2] <> b) or (pix[px * 4 + 3] <> 255) then ok := False;
+      end;
+    end;
+    if ok then Pass('transparent')
+    else Fail('transparent', 'transparent or opaque pixel wrong');
+  finally
+    PgifFree(pix);
+  end;
+end;
+
+{ ---- Info and animation metadata ---- }
+
+procedure CheckInfo;
+var
+  w, h, n, fc: LongInt;
+begin
+  if PgifInfo(dataDir + 'rgb.gif', w, h, n, fc)
+    and (w = 4) and (h = 2) and (n = 3) and (fc = 1) then
+    Pass('info rgb')
+  else
+    Fail('info rgb', Format('%dx%d n=%d frames=%d', [w, h, n, fc]));
+
+  if PgifInfo(dataDir + 'anim.gif', w, h, n, fc) and (fc = 3) then
+    Pass('info anim frames')
+  else
+    Fail('info anim frames', Format('frames=%d', [fc]));
+
+  if PgifInfo(dataDir + 'trans.gif', w, h, n, fc) and (n = 4) then
+    Pass('info trans channels')
+  else
+    Fail('info trans channels', Format('n=%d', [n]));
+end;
+
+{ anim.gif is rgb, gray, rgb at delay 7 and loop 2. Check the metadata and that
+  each composited frame equals its source. }
+procedure CheckAnimation;
+var
+  anim: PPgifAnimation;
+  rgb, gray: TPnm;
+  fp, px, c: LongInt;
+  frame: PByte;
+  want, got: Byte;
+  ok: Boolean;
+begin
+  if not LoadPnm(dataDir + 'rgb.ppm', rgb) then begin
+    Fail('animation', 'no rgb truth'); exit;
+  end;
+  if not LoadPnm(dataDir + 'gray.pgm', gray) then begin
+    Fail('animation', 'no gray truth'); exit;
+  end;
+  anim := PgifLoadAnimation(dataDir + 'anim.gif', 3);
+  if anim = nil then begin Fail('animation', PgifFailureReason); exit; end;
+  try
+    if (anim^.frameCount <> 3) or (anim^.width <> 4) or (anim^.height <> 2) then begin
+      Fail('animation', Format('frames=%d size %dx%d',
+        [anim^.frameCount, anim^.width, anim^.height]));
+      exit;
+    end;
+    { The stored loop count is the encoder's choice, so it is not asserted here;
+      the composite test covers a known loop value. }
+    ok := True;
+    for fp := 0 to 2 do
+      if anim^.delays[fp] <> 7 then ok := False;
+    if not ok then begin Fail('animation', 'wrong frame delay'); exit; end;
+
+    for fp := 0 to 2 do begin
+      frame := anim^.pixels + fp * anim^.width * anim^.height * 3;
+      for px := 0 to anim^.width * anim^.height - 1 do
+        for c := 0 to 2 do begin
+          if fp = 1 then          { gray frame: r=g=b=grey }
+            want := Byte(gray.samples[px])
+          else
+            want := Byte(rgb.samples[px * 3 + c]);
+          got := frame[px * 3 + c];
+          if got <> want then ok := False;
+        end;
+    end;
+    if ok then Pass('animation')
+    else Fail('animation', 'a composited frame does not match its source');
+  finally
+    PgifFreeAnimation(anim);
+  end;
+end;
+
+{ ---- GIF87a acceptance ---- }
+
+procedure CheckVersion87;
+var
+  pix: PByte;
+  w, h, n: LongInt;
+begin
+  pix := PgifLoad(dataDir + 'rgb87.gif', w, h, n, 3);
+  if (pix <> nil) and (w = 4) and (h = 2) then begin
+    PgifFree(pix); Pass('gif87a');
+  end else begin
+    if pix <> nil then PgifFree(pix);
+    Fail('gif87a', PgifFailureReason);
+  end;
+end;
+
+{ ---- Vertical flip ---- }
+
+procedure CheckFlip;
+var
+  a, b: PByte;
+  w, h, n, wf, hf, nf, x, y, c: LongInt;
+  ok: Boolean;
+begin
+  a := PgifLoad(dataDir + 'big.gif', w, h, n, 4);
+  if a = nil then begin Fail('flip', PgifFailureReason); exit; end;
+  PgifSetFlipVertically(True);
+  b := PgifLoad(dataDir + 'big.gif', wf, hf, nf, 4);
+  PgifSetFlipVertically(False);
+  if b = nil then begin PgifFree(a); Fail('flip', PgifFailureReason); exit; end;
+  try
+    ok := (w = wf) and (h = hf) and (n = nf);
+    if ok then
+      for y := 0 to h - 1 do
+        for x := 0 to w - 1 do
+          for c := 0 to 3 do        { the forced buffer has four channels }
+            if a[(y * w + x) * 4 + c] <> b[((h - 1 - y) * w + x) * 4 + c] then
+              ok := False;
+    if ok then Pass('flip vertical')
+    else Fail('flip vertical', 'flipped rows do not match the reverse of normal');
+  finally
+    PgifFree(a); PgifFree(b);
+  end;
+end;
+
+{ ---- Size limits for untrusted input ---- }
+
+procedure CheckLimits;
+var
+  pix: PByte;
+  w, h, n: LongInt;
+begin
+  PgifSetLimits(2, 0, 0);          { width limit 2, rgb.gif is 4 wide }
+  pix := PgifLoad(dataDir + 'rgb.gif', w, h, n, 0);
+  if pix = nil then Pass('limit width')
+  else begin PgifFree(pix); Fail('limit width', 'oversized width not rejected'); end;
+
+  PgifSetLimits(0, 0, 4);          { pixel limit 4, rgb.gif has 8 }
+  pix := PgifLoad(dataDir + 'rgb.gif', w, h, n, 0);
+  if pix = nil then Pass('limit pixels')
+  else begin PgifFree(pix); Fail('limit pixels', 'oversized pixels not rejected'); end;
+
+  PgifSetLimits(0, 0, 0);
+  pix := PgifLoad(dataDir + 'rgb.gif', w, h, n, 0);
+  if pix <> nil then begin PgifFree(pix); Pass('limit cleared'); end
+  else Fail('limit cleared', PgifFailureReason);
+end;
+
+{ ---- Error handling ---- }
+
+procedure ExpectNil(const name: String; buf: PByte; len: LongInt);
+var
+  pix: PByte;
+  w, h, n: LongInt;
+begin
+  pix := PgifLoadFromMemory(buf, len, w, h, n, 0);
+  if pix = nil then begin
+    if PgifFailureReason <> '' then Pass(name)
+    else Fail(name, 'nil but no reason string');
+  end else begin
+    PgifFree(pix);
+    Fail(name, 'expected nil, got a buffer');
+  end;
+end;
+
+procedure CheckErrors;
+var
+  buf: PByte;
+  len, w, h, n: LongInt;
+  garbage: array[0..15] of Byte;
+  i: LongInt;
+  pix: PByte;
+begin
+  pix := PgifLoad(dataDir + 'does_not_exist.gif', w, h, n, 0);
+  if pix = nil then Pass('missing file')
+  else begin PgifFree(pix); Fail('missing file', 'got buffer'); end;
+
+  for i := 0 to 15 do garbage[i] := Byte(i);
+  ExpectNil('bad signature', @garbage[0], 16);
+
+  buf := ReadWholeFile(dataDir + 'rgb.gif', len);
+  if buf <> nil then begin
+    ExpectNil('truncated', buf, len div 2);
+    FreeMem(buf);
+  end;
+end;
+
+{ ---- Hand-built animation: compositing, transparency, and disposal ----
+
+  A 2x2 image with a four-colour global table (0 red, 1 green, 2 blue,
+  3 white). Pixel index within a 2x2 frame is y*2 + x. Five frames exercise:
+    F0  full frame [R,G,B,W]                       keep
+    F1  partial 1x1 at (0,0) = green               keep
+    F2  partial 1x1 at (1,1), transparent index    keep  (nothing drawn)
+    F3  full frame [R,R,R,R]                        restore to background
+    F4  partial 1x1 at (0,0) = blue                keep  (over cleared canvas)
+  F2 sets the transparent flag, so the decoder reports four channels. }
+
+type
+  TBytes = array of Byte;
+
+var
+  gif: TBytes;
+  gifLen: LongInt;
+
+procedure Emit(b: Byte);
+begin
+  if gifLen >= Length(gif) then SetLength(gif, (gifLen + 1) * 2);
+  gif[gifLen] := b;
+  Inc(gifLen);
+end;
+
+procedure EmitU16(v: LongInt);
+begin
+  Emit(Byte(v and $FF));
+  Emit(Byte((v shr 8) and $FF));
+end;
+
+{ Encode indices as a GIF LZW data stream. Emitting a clear code before every
+  pixel keeps each pixel a fresh root literal: no dictionary entries form and
+  the code width never grows past minCodeSize+1. The result is valid, if not
+  compact. Written as length-prefixed sub-blocks ending with a zero block. }
+procedure EmitLzw(const indices: array of LongInt; minCodeSize: LongInt);
+var
+  clearCode, endCode, codeSize: LongInt;
+  bitbuf, bitcnt, i: LongInt;
+  block: array[0..255] of Byte;
+  blen: LongInt;
+
+  procedure Flush;
+  var
+    j: LongInt;
+  begin
+    if blen = 0 then exit;
+    Emit(Byte(blen));
+    for j := 0 to blen - 1 do Emit(block[j]);
+    blen := 0;
+  end;
+
+  procedure PutByte(b: Byte);
+  begin
+    block[blen] := b;
+    Inc(blen);
+    if blen = 255 then Flush;
+  end;
+
+  procedure PutCode(code: LongInt);
+  begin
+    bitbuf := bitbuf or (code shl bitcnt);
+    Inc(bitcnt, codeSize);
+    while bitcnt >= 8 do begin
+      PutByte(Byte(bitbuf and $FF));
+      bitbuf := bitbuf shr 8;
+      Dec(bitcnt, 8);
+    end;
+  end;
+
+begin
+  clearCode := 1 shl minCodeSize;
+  endCode := clearCode + 1;
+  codeSize := minCodeSize + 1;
+  bitbuf := 0; bitcnt := 0; blen := 0;
+  Emit(Byte(minCodeSize));
+  for i := 0 to High(indices) do begin
+    PutCode(clearCode);
+    PutCode(indices[i]);
+  end;
+  PutCode(endCode);
+  if bitcnt > 0 then PutByte(Byte(bitbuf and $FF));
+  Flush;
+  Emit(0);                 { block terminator }
+end;
+
+{ Image descriptor plus its LZW data. }
+procedure EmitImage(left, top, w, h: LongInt; const indices: array of LongInt);
+begin
+  Emit($2C);
+  EmitU16(left); EmitU16(top); EmitU16(w); EmitU16(h);
+  Emit(0);                 { no local table, no interlace }
+  EmitLzw(indices, 2);
+end;
+
+{ Graphic control extension for the next image. }
+procedure EmitGce(disposal: LongInt; transparent: Boolean; transIndex, delay: LongInt);
+var
+  flags: LongInt;
+begin
+  Emit($21); Emit($F9); Emit($04);
+  flags := (disposal shl 2);
+  if transparent then flags := flags or 1;
+  Emit(Byte(flags));
+  EmitU16(delay);
+  Emit(Byte(transIndex));
+  Emit(0);
+end;
+
+{ NETSCAPE looping extension with a known loop count. }
+procedure EmitNetscape(loop: LongInt);
+const
+  id: array[0..10] of Char = ('N','E','T','S','C','A','P','E','2','.','0');
+var
+  i: LongInt;
+begin
+  Emit($21); Emit($FF); Emit($0B);
+  for i := 0 to 10 do Emit(Byte(id[i]));
+  Emit($03); Emit($01);
+  EmitU16(loop);
+  Emit(0);
+end;
+
+procedure BuildGif;
+begin
+  SetLength(gif, 64);
+  gifLen := 0;
+  { Header. }
+  Emit(Ord('G')); Emit(Ord('I')); Emit(Ord('F'));
+  Emit(Ord('8')); Emit(Ord('9')); Emit(Ord('a'));
+  { Logical screen: 2x2, global table present, size field 1 (four colours). }
+  EmitU16(2); EmitU16(2);
+  Emit($81);               { GCT flag + size 2^(1+1)=4 }
+  Emit(0); Emit(0);        { background index, aspect }
+  { Global colour table: red, green, blue, white. }
+  Emit(255); Emit(0); Emit(0);
+  Emit(0); Emit(255); Emit(0);
+  Emit(0); Emit(0); Emit(255);
+  Emit(255); Emit(255); Emit(255);
+
+  EmitNetscape(2);
+
+  EmitGce(1, False, 0, 0);
+  EmitImage(0, 0, 2, 2, [0, 1, 2, 3]);           { F0 [R,G,B,W] }
+  EmitGce(1, False, 0, 0);
+  EmitImage(0, 0, 1, 1, [1]);                     { F1 green at (0,0) }
+  EmitGce(1, True, 0, 0);
+  EmitImage(1, 1, 1, 1, [0]);                     { F2 transparent at (1,1) }
+  EmitGce(2, False, 0, 0);
+  EmitImage(0, 0, 2, 2, [0, 0, 0, 0]);            { F3 [R,R,R,R], dispose bg }
+  EmitGce(1, False, 0, 0);
+  EmitImage(0, 0, 1, 1, [2]);                     { F4 blue at (0,0) }
+  Emit($3B);               { trailer }
+end;
+
+{ RGBA value expected at frame f, pixel p (0..3). -1 alpha means transparent. }
+procedure WantPixel(f, p: LongInt; out r, g, b, a: LongInt);
+begin
+  { Default fully transparent. }
+  r := 0; g := 0; b := 0; a := 0;
+  case f of
+    0: case p of         { [R,G,B,W] }
+         0: begin r:=255; a:=255; end;
+         1: begin g:=255; a:=255; end;
+         2: begin b:=255; a:=255; end;
+         3: begin r:=255; g:=255; b:=255; a:=255; end;
+       end;
+    1,2: case p of       { [G,G,B,W] (F2 transparent pixel draws nothing) }
+         0: begin g:=255; a:=255; end;
+         1: begin g:=255; a:=255; end;
+         2: begin b:=255; a:=255; end;
+         3: begin r:=255; g:=255; b:=255; a:=255; end;
+       end;
+    3: begin r:=255; a:=255; end;         { [R,R,R,R] }
+    4: case p of         { F3 disposed to background, then blue at (0,0) }
+         0: begin b:=255; a:=255; end;
+         else begin a:=0; end;            { cleared pixels stay transparent }
+       end;
+  end;
+end;
+
+procedure CheckComposite;
+var
+  anim: PPgifAnimation;
+  f, p, r, g, b, a: LongInt;
+  frame: PByte;
+  ok: Boolean;
+begin
+  BuildGif;
+  anim := PgifLoadAnimationFromMemory(@gif[0], gifLen, 4);
+  if anim = nil then begin Fail('composite', PgifFailureReason); exit; end;
+  try
+    if anim^.frameCount <> 5 then begin
+      Fail('composite', Format('frames=%d, expected 5', [anim^.frameCount]));
+      exit;
+    end;
+    if anim^.channels <> 4 then begin
+      Fail('composite', Format('channels=%d, expected 4', [anim^.channels]));
+      exit;
+    end;
+    if anim^.loopCount <> 2 then begin
+      Fail('composite', Format('loop=%d, expected 2', [anim^.loopCount]));
+      exit;
+    end;
+    ok := True;
+    for f := 0 to 4 do begin
+      frame := anim^.pixels + f * 2 * 2 * 4;
+      for p := 0 to 3 do begin
+        WantPixel(f, p, r, g, b, a);
+        if frame[p * 4 + 3] <> a then ok := False;
+        if a <> 0 then
+          if (frame[p * 4] <> r) or (frame[p * 4 + 1] <> g)
+            or (frame[p * 4 + 2] <> b) then ok := False;
+      end;
+    end;
+    if ok then Pass('composite')
+    else Fail('composite', 'a composited pixel is wrong');
+  finally
+    PgifFreeAnimation(anim);
+  end;
+end;
+
+{ ---- Main ---- }
+
+begin
+  if ParamCount >= 1 then dataDir := ParamStr(1)
+  else dataDir := 'tests/data/';
+  if (dataDir <> '') and (dataDir[Length(dataDir)] <> '/') then
+    dataDir := dataDir + '/';
+
+  CheckImage('rgb',        'rgb.gif',  'rgb.ppm',  3, 3);
+  CheckImage('gray',       'gray.gif', 'gray.pgm', 3, 3);
+  CheckImage('rgb->grey',  'rgb.gif',  'rgb.ppm',  1, 3);
+  CheckImage('rgb->rgba',  'rgb.gif',  'rgb.ppm',  4, 3);
+  CheckImage('gray->rgba', 'gray.gif', 'gray.pgm', 4, 3);
+
+  CheckInterlace;
+  CheckTransparent;
+  CheckInfo;
+  CheckAnimation;
+  CheckVersion87;
+  CheckFlip;
+  CheckLimits;
+  CheckErrors;
+  CheckComposite;
+
+  WriteLn;
+  WriteLn(Format('%d passed, %d failed', [passCount, failCount]));
+  if failCount > 0 then Halt(1);
+end.
+</content>

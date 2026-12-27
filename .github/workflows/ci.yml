@@ -76,10 +76,11 @@ jobs:
       - name: Install FPC (Windows)
         if: runner.os == 'Windows'
         run: choco install lazarus -y
-      - name: Compile the unit and test program
+      - name: Compile the units and test programs
         run: |
           mkdir -p build
           fpc -Mobjfpc -Sh -O2 -vw -Fu. -FUbuild -FEbuild tests/test_ppng.pas
+          fpc -Mobjfpc -Sh -O2 -vw -Fu. -FUbuild -FEbuild tests/test_pgif.pas
 
   # Run the real test suite on a big-endian 64-bit arch (s390x) and a 32-bit
   # arch (armv7) under QEMU, so byte-order and word-size assumptions are checked
