@@ -238,7 +238,8 @@ failure style of `ppng` and adds what GIF needs that PNG does not: a palette, an
 animation of several frames, and the frame disposal rules that composite them.
 It decodes both GIF87a and GIF89a: the global and local colour tables, the LZW
 image data, interlacing, graphic-control transparency, the three disposal
-methods, and the NETSCAPE loop count. It does not write GIF files.
+methods, and the NETSCAPE loop count. It also writes GIF89a; see
+[Writing a GIF](#writing-a-gif).
 
 ```pascal
 uses pgif;
@@ -352,6 +353,32 @@ screen and reject an oversized claim before any pixel buffer is allocated. The
 flip and premultiply switches are per thread, off by default, and apply to the
 first-frame and animation loaders alike. `PgifFailureReason` returns the last
 failure message for the calling thread.
+
+### Writing a GIF
+
+`pgif` writes GIF89a as well as reads it. The lowest-level pair takes an image
+that is already a palette: `indices` is `width * height` bytes, row major and
+top to bottom, each one an entry in `palette`, which holds `paletteCount` RGB
+triples with `paletteCount` in 1 through 256.
+
+```pascal
+function PgifWriteIndexed(const fileName: String; width, height: LongInt;
+  indices: PByte; palette: PByte; paletteCount: LongInt;
+  transparentIndex: LongInt): Boolean;
+
+function PgifWriteIndexedToMemory(width, height: LongInt;
+  indices: PByte; palette: PByte; paletteCount: LongInt;
+  transparentIndex: LongInt; out outLen: LongInt): PByte;
+```
+
+`transparentIndex` names one palette entry to mark transparent, which adds a
+graphic-control extension so a reader shows those pixels as transparent; pass
+`-1` for a fully opaque image. `PgifWriteIndexed` returns `False` on a bad
+argument or a write error, with the reason in `PgifFailureReason`.
+`PgifWriteIndexedToMemory` returns the encoded bytes and their length through
+`outLen`, or `nil` on failure; free the buffer with `PgifFree`. The written
+file is a single frame covering the whole screen, with one global colour table
+and no interlacing.
 
 ## LZW with plzw
 
@@ -867,7 +894,8 @@ in each unit's header.
 
 ### pgif
 
-- **2026-12-28** Decode the LZW image data through the shared `plzw` codec.
+- **2026-12-28** Add a GIF89a writer that takes palette indices, and decode the
+  LZW image data through the shared `plzw` codec.
 - **2026-12-27** First version: a GIF87a and GIF89a loader with global and local
   colour tables, LZW image data, interlacing, graphic-control transparency and
   frame disposal, and the NETSCAPE loop count. Reports the native channel count.

@@ -774,6 +774,85 @@ begin
   end;
 end;
 
+{ Write an indexed image, load it back, and confirm every pixel matches the
+  palette entry its index named. A patterned image builds real LZW dictionary
+  entries, so this exercises the encoder past the all-literal path. }
+procedure CheckWriteIndexed;
+const
+  w = 23;
+  h = 17;
+var
+  pal: array[0..17] of Byte =
+    (0,0,0,  255,0,0,  0,255,0,  0,0,255,  255,255,0,  255,255,255);
+  idx: array[0..w * h - 1] of Byte;
+  gifBuf, pix: PByte;
+  gifLen, rw, rh, rn, x, y, i, want: LongInt;
+  ok: Boolean;
+begin
+  for y := 0 to h - 1 do
+    for x := 0 to w - 1 do
+      idx[y * w + x] := Byte((x div 3 + y) mod 6);
+
+  gifBuf := PgifWriteIndexedToMemory(w, h, @idx[0], @pal[0], 6, -1, gifLen);
+  if gifBuf = nil then begin Fail('write indexed', PgifFailureReason); exit; end;
+  try
+    pix := PgifLoadFromMemory(gifBuf, gifLen, rw, rh, rn, 3);
+    if pix = nil then begin Fail('write indexed', PgifFailureReason); exit; end;
+    try
+      if (rw <> w) or (rh <> h) then begin
+        Fail('write indexed', Format('size %dx%d want %dx%d', [rw, rh, w, h]));
+        exit;
+      end;
+      ok := True;
+      for i := 0 to w * h - 1 do begin
+        want := idx[i];
+        if (pix[i * 3] <> pal[want * 3])
+          or (pix[i * 3 + 1] <> pal[want * 3 + 1])
+          or (pix[i * 3 + 2] <> pal[want * 3 + 2]) then begin
+          ok := False;
+          Fail('write indexed', Format('pixel %d wrong', [i]));
+          break;
+        end;
+      end;
+      if ok then Pass('write indexed');
+    finally
+      PgifFree(pix);
+    end;
+  finally
+    PgifFree(gifBuf);
+  end;
+end;
+
+{ A written transparent index must come back as an RGBA image whose matching
+  pixels have alpha 0. }
+procedure CheckWriteTransparent;
+var
+  pal: array[0..8] of Byte = (255,0,0,  0,255,0,  0,0,255);
+  idx: array[0..3] of Byte = (0, 1, 2, 1);   { 2x2, index 2 transparent }
+  gifBuf, pix: PByte;
+  gifLen, rw, rh, rn: LongInt;
+begin
+  gifBuf := PgifWriteIndexedToMemory(2, 2, @idx[0], @pal[0], 3, 2, gifLen);
+  if gifBuf = nil then begin Fail('write transparent', PgifFailureReason); exit; end;
+  try
+    pix := PgifLoadFromMemory(gifBuf, gifLen, rw, rh, rn, 4);
+    if pix = nil then begin Fail('write transparent', PgifFailureReason); exit; end;
+    try
+      { Native channel count must report alpha, and the one index-2 pixel (the
+        third) must be transparent while an opaque one stays solid. }
+      if (rn = 4) and (pix[2 * 4 + 3] = 0) and (pix[0 * 4 + 3] = 255) then
+        Pass('write transparent')
+      else
+        Fail('write transparent',
+          Format('channels=%d a[2]=%d a[0]=%d', [rn, pix[2 * 4 + 3], pix[0 * 4 + 3]]));
+    finally
+      PgifFree(pix);
+    end;
+  finally
+    PgifFree(gifBuf);
+  end;
+end;
+
 { ---- Main ---- }
 
 begin
@@ -799,6 +878,8 @@ begin
   CheckComposite;
   CheckDisposePrev;
   CheckLocalTable;
+  CheckWriteIndexed;
+  CheckWriteTransparent;
 
   WriteLn;
   WriteLn(Format('%d passed, %d failed', [passCount, failCount]));

@@ -7,9 +7,10 @@ unit pgif;
   Decodes the GIF87a and GIF89a formats: the global and local colour tables,
   LZW image data, interlacing, the graphic-control transparency and frame
   disposal methods, and the NETSCAPE loop extension. Frames come back fully
-  composited onto the logical screen as a flat 8-bit-per-channel buffer. The API
-  is flat and returns nil on failure rather than raising; a per-thread reason
-  string explains the last failure. See README.md for the contract. }
+  composited onto the logical screen as a flat 8-bit-per-channel buffer. It also
+  writes single-frame GIF89a from palette indices. The API is flat and returns
+  nil or False on failure rather than raising; a per-thread reason string
+  explains the last failure. See README.md for the contract. }
 
 {$mode objfpc}{$H+}
 
@@ -63,6 +64,23 @@ function PgifInfo(const fileName: String;
   out width, height, channels, frameCount: LongInt): Boolean;
 function PgifInfoFromMemory(data: PByte; len: LongInt;
   out width, height, channels, frameCount: LongInt): Boolean;
+
+{ Write a single-frame GIF89a from palette indices. indices holds width*height
+  bytes, row major and top to bottom, each a palette entry. palette holds
+  paletteCount RGB triples (paletteCount * 3 bytes), with paletteCount in 1..256.
+  transparentIndex marks one palette entry transparent, or -1 for a fully opaque
+  image. Returns False on failure (a bad argument or a write error); see
+  PgifFailureReason. These are the low-level entry points: the caller has already
+  reduced the image to a palette. }
+function PgifWriteIndexed(const fileName: String; width, height: LongInt;
+  indices: PByte; palette: PByte; paletteCount: LongInt;
+  transparentIndex: LongInt): Boolean;
+
+{ Encode the same GIF into a freshly allocated buffer instead of a file, with
+  its length in outLen. Returns nil on failure; free the result with PgifFree. }
+function PgifWriteIndexedToMemory(width, height: LongInt;
+  indices: PByte; palette: PByte; paletteCount: LongInt;
+  transparentIndex: LongInt; out outLen: LongInt): PByte;
 
 { Set per-thread size limits for later load calls. A value of 0, the default,
   means no limit for that field. maxPixels caps width*height of the logical
@@ -770,6 +788,179 @@ begin
   end;
 end;
 
+{ Write len bytes to fileName, replacing it. Returns False on any I/O error. }
+function WriteFileBytes(const fileName: String; data: PByte; len: LongInt): Boolean;
+var
+  f: File;
+begin
+  WriteFileBytes := False;
+  Assign(f, fileName);
+  {$I-} Rewrite(f, 1); {$I+}
+  if IOResult <> 0 then exit;
+  if len > 0 then begin {$I-} BlockWrite(f, data^, len); {$I+} end;
+  if IOResult <> 0 then begin Close(f); exit; end;
+  {$I-} Close(f); {$I+}
+  WriteFileBytes := IOResult = 0;
+end;
+
+{ ---- GIF writing ---- }
+
+{ A growable byte buffer for building a GIF in memory. }
+type
+  TGifWriter = record
+    buf: PByte;
+    cap: LongInt;
+    len: LongInt;
+  end;
+
+procedure WInit(out w: TGifWriter; capHint: LongInt);
+begin
+  if capHint < 256 then capHint := 256;
+  w.buf := GetMem(capHint);
+  w.cap := capHint;
+  w.len := 0;
+end;
+
+procedure WFree(var w: TGifWriter);
+begin
+  if w.buf <> nil then begin FreeMem(w.buf); w.buf := nil; end;
+  w.cap := 0;
+  w.len := 0;
+end;
+
+procedure WNeed(var w: TGifWriter; extra: LongInt);
+var
+  p: PByte;
+  newCap: LongInt;
+begin
+  if w.len + extra <= w.cap then exit;
+  newCap := w.cap;
+  while newCap < w.len + extra do newCap := newCap * 2;
+  p := GetMem(newCap);
+  if w.len > 0 then Move(w.buf^, p^, w.len);
+  FreeMem(w.buf);
+  w.buf := p;
+  w.cap := newCap;
+end;
+
+procedure WByte(var w: TGifWriter; b: Byte);
+begin
+  WNeed(w, 1);
+  w.buf[w.len] := b;
+  Inc(w.len);
+end;
+
+procedure WU16(var w: TGifWriter; v: LongInt);
+begin
+  WByte(w, Byte(v and $FF));
+  WByte(w, Byte((v shr 8) and $FF));
+end;
+
+procedure WBytes(var w: TGifWriter; data: PByte; n: LongInt);
+begin
+  if n <= 0 then exit;
+  WNeed(w, n);
+  Move(data^, (w.buf + w.len)^, n);
+  Inc(w.len, n);
+end;
+
+{ The fewest bits a code needs to name any of count palette entries, floored at
+  2 as GIF requires. This is the LZW minimum code size and fixes the padded
+  colour-table size at 1 shl result. }
+function MinCodeSizeFor(count: LongInt): LongInt;
+var
+  bits: LongInt;
+begin
+  bits := 2;
+  while (1 shl bits) < count do Inc(bits);
+  MinCodeSizeFor := bits;
+end;
+
+{ Append the image data block: the minimum-code-size byte, the LZW stream split
+  into sub-blocks of at most 255 bytes, and the zero terminator. }
+procedure WriteImageData(var w: TGifWriter; indices: PByte; count, minCodeSize: LongInt);
+var
+  stream: PByte;
+  streamLen, pos, chunk: LongInt;
+begin
+  WByte(w, Byte(minCodeSize));
+  stream := PlzwEncode(LzwGifConfig(minCodeSize), indices, count, streamLen);
+  if stream = nil then Die(PlzwFailureReason);
+  try
+    pos := 0;
+    while pos < streamLen do begin
+      chunk := streamLen - pos;
+      if chunk > 255 then chunk := 255;
+      WByte(w, Byte(chunk));
+      WBytes(w, stream + pos, chunk);
+      Inc(pos, chunk);
+    end;
+  finally
+    PlzwFree(stream);
+  end;
+  WByte(w, 0);   { block terminator }
+end;
+
+{ Build a whole single-frame GIF89a into w. palette is paletteCount RGB triples;
+  the global colour table is padded with zeros to 1 shl minCodeSize entries. }
+procedure WriteGif(var w: TGifWriter; width, height: LongInt;
+  indices: PByte; palette: PByte; paletteCount, transparentIndex: LongInt);
+var
+  minCodeSize, tableSize, i, count: LongInt;
+begin
+  if (width <= 0) or (height <= 0) then Die('gif: bad image dimensions');
+  if (paletteCount < 1) or (paletteCount > 256) then
+    Die('gif: palette size out of range');
+  if (transparentIndex >= paletteCount)
+    or (transparentIndex < -1) then Die('gif: transparent index out of range');
+  count := width * height;
+  if count <= 0 then Die('gif: image too large');
+  for i := 0 to count - 1 do
+    if indices[i] >= paletteCount then Die('gif: colour index out of range');
+
+  minCodeSize := MinCodeSizeFor(paletteCount);
+  tableSize := 1 shl minCodeSize;
+
+  { Header and logical screen descriptor. }
+  WByte(w, Ord('G')); WByte(w, Ord('I')); WByte(w, Ord('F'));
+  WByte(w, Ord('8')); WByte(w, Ord('9')); WByte(w, Ord('a'));
+  WU16(w, width);
+  WU16(w, height);
+  { Packed: global table present, colour resolution = minCodeSize-1, no sort,
+    global table size = minCodeSize-1 (so 1 shl minCodeSize entries). }
+  WByte(w, Byte($80 or ((minCodeSize - 1) shl 4) or (minCodeSize - 1)));
+  if transparentIndex >= 0 then WByte(w, Byte(transparentIndex))
+  else WByte(w, 0);                 { background colour index }
+  WByte(w, 0);                      { pixel aspect ratio }
+
+  { Global colour table, padded to the table size with zeros. }
+  WBytes(w, palette, paletteCount * 3);
+  for i := paletteCount to tableSize - 1 do begin
+    WByte(w, 0); WByte(w, 0); WByte(w, 0);
+  end;
+
+  { Graphic control extension, only when a colour is transparent. }
+  if transparentIndex >= 0 then begin
+    WByte(w, BlockExtension);
+    WByte(w, ExtGraphicCtl);
+    WByte(w, 4);                    { block size }
+    WByte(w, 1);                    { packed: transparency flag set, no disposal }
+    WU16(w, 0);                     { delay }
+    WByte(w, Byte(transparentIndex));
+    WByte(w, 0);                    { sub-block terminator }
+  end;
+
+  { Image descriptor, covering the whole screen, no local table, no interlace. }
+  WByte(w, BlockImage);
+  WU16(w, 0); WU16(w, 0);
+  WU16(w, width); WU16(w, height);
+  WByte(w, 0);
+
+  WriteImageData(w, indices, count, minCodeSize);
+
+  WByte(w, BlockTrailer);
+end;
+
 { ---- Public API ---- }
 
 function PgifLoadFromMemory(data: PByte; len: LongInt;
@@ -907,6 +1098,60 @@ begin
   end;
   try
     PgifInfo := PgifInfoFromMemory(buf, len, width, height, channels, frameCount);
+  finally
+    FreeMem(buf);
+  end;
+end;
+
+function PgifWriteIndexedToMemory(width, height: LongInt;
+  indices: PByte; palette: PByte; paletteCount: LongInt;
+  transparentIndex: LongInt; out outLen: LongInt): PByte;
+var
+  w: TGifWriter;
+begin
+  gReason := '';
+  outLen := 0;
+  PgifWriteIndexedToMemory := nil;
+  if (indices = nil) or (palette = nil) then begin
+    gReason := 'empty input';
+    exit;
+  end;
+  WInit(w, 1024);
+  try
+    try
+      WriteGif(w, width, height, indices, palette, paletteCount, transparentIndex);
+      { Hand the buffer to the caller; trim nothing, the slack is small. }
+      PgifWriteIndexedToMemory := GetMem(w.len);
+      Move(w.buf^, PgifWriteIndexedToMemory^, w.len);
+      outLen := w.len;
+    except
+      on e: Exception do begin
+        gReason := e.Message;
+        PgifWriteIndexedToMemory := nil;
+        outLen := 0;
+      end;
+    end;
+  finally
+    WFree(w);
+  end;
+end;
+
+function PgifWriteIndexed(const fileName: String; width, height: LongInt;
+  indices: PByte; palette: PByte; paletteCount: LongInt;
+  transparentIndex: LongInt): Boolean;
+var
+  buf: PByte;
+  len: LongInt;
+begin
+  PgifWriteIndexed := False;
+  buf := PgifWriteIndexedToMemory(width, height, indices, palette, paletteCount,
+    transparentIndex, len);
+  if buf = nil then exit;
+  try
+    if WriteFileBytes(fileName, buf, len) then
+      PgifWriteIndexed := True
+    else
+      gReason := 'cannot write file';
   finally
     FreeMem(buf);
   end;
