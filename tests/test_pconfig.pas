@@ -504,6 +504,48 @@ begin
   end;
 end;
 
+{ Git-style booleans: the true and false tokens in every case, the default
+  fallback for a missing or unrecognised value, and a SetBool round-trip. }
+procedure CheckBool;
+var
+  cfg: TConfig;
+begin
+  cfg := TConfig.Create;
+  try
+    cfg.LoadFromString(
+      '[b]'#10 +
+      '  t1 = true'#10 + '  t2 = yes'#10 + '  t3 = on'#10 + '  t4 = 1'#10 +
+      '  t5 = TRUE'#10 + '  t6 = Yes'#10 +
+      '  f1 = false'#10 + '  f2 = no'#10 + '  f3 = off'#10 + '  f4 = 0'#10 +
+      '  f5 = Off'#10 +
+      '  junk = maybe'#10 + '  blank ='#10);
+    Ok('bool true', cfg.GetBool('b', '', 't1', False));
+    Ok('bool yes', cfg.GetBool('b', '', 't2', False));
+    Ok('bool on', cfg.GetBool('b', '', 't3', False));
+    Ok('bool 1', cfg.GetBool('b', '', 't4', False));
+    Ok('bool TRUE case', cfg.GetBool('b', '', 't5', False));
+    Ok('bool Yes case', cfg.GetBool('b', '', 't6', False));
+    Ok('bool false', not cfg.GetBool('b', '', 'f1', True));
+    Ok('bool no', not cfg.GetBool('b', '', 'f2', True));
+    Ok('bool off', not cfg.GetBool('b', '', 'f3', True));
+    Ok('bool 0', not cfg.GetBool('b', '', 'f4', True));
+    Ok('bool Off case', not cfg.GetBool('b', '', 'f5', True));
+    Ok('bool unrecognised -> default', cfg.GetBool('b', '', 'junk', True));
+    Ok('bool empty -> default', cfg.GetBool('b', '', 'blank', True));
+    Ok('bool missing -> default', cfg.GetBool('b', '', 'nope', True));
+
+    cfg.Clear;
+    cfg.SetBool('s', '', 'on', True);
+    cfg.SetBool('s', '', 'off', False);
+    Eq('setbool true writes true', cfg.Get('s', '', 'on', 'x'), 'true');
+    Eq('setbool false writes false', cfg.Get('s', '', 'off', 'x'), 'false');
+    Ok('setbool round-trips true', cfg.GetBool('s', '', 'on', False));
+    Ok('setbool round-trips false', not cfg.GetBool('s', '', 'off', True));
+  finally
+    cfg.Free;
+  end;
+end;
+
 { ---- Main ---- }
 
 begin
@@ -518,6 +560,7 @@ begin
   CheckGetPath;
   CheckDegenerate;
   CheckWriting;
+  CheckBool;
 
   WriteLn;
   WriteLn(Format('%d passed, %d failed', [passCount, failCount]));

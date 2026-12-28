@@ -501,6 +501,7 @@ type
 
     function Get(const section, subsection, key, default: String): String;
     function GetInt(const section, subsection, key: String; default: LongInt): LongInt;
+    function GetBool(const section, subsection, key: String; default: Boolean): Boolean;
     function GetInt2(const section, subsection, key: String; var a, b: LongInt): Boolean;
     function GetFallback(const section, subsection, key, default: String): String;
     function GetPath(const section, subsection, key, default: String): String;
@@ -532,6 +533,10 @@ falls back to its default. An empty subsection names the bare `[section]`.
   when it is absent or not an integer. `GetInt2` reads a `"a b"` pair into two
   integers and returns `False`, leaving the arguments untouched, when the key is
   absent or malformed.
+- `GetBool` reads the first value as a git-style boolean: `true`, `yes`, `on`, or
+  `1` for true, and `false`, `no`, `off`, or `0` for false, compared without
+  regard to case. It falls back to the default when the key is absent or holds
+  anything else.
 - `GetFallback` tries `[section "subsection"]` first, then the bare `[section]`,
   then the default. `GetPath` is `Get` with a leading `~` and any `$VAR`
   expanded, the same expansion `PconfigExpandPath` performs on a bare string.
@@ -950,6 +955,7 @@ in each unit's header.
 
 ### pconfig
 
+- **2026-12-28** Add `GetBool` and `SetBool` for git-style boolean values.
 - **2026-12-28** Add a gitconfig-style writer and create the target directory on
   save.
 - **2026-12-27** First version: a reader for git's config file format.

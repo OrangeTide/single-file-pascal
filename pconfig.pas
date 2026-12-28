@@ -71,6 +71,10 @@ type
     {** The first value read as an integer, or default when it is absent or not a
       whole number. }
     function GetInt(const section, subsection, key: String; default: LongInt): LongInt;
+    {** The first value read as a git-style boolean, or default when it is absent
+      or not a recognised boolean. True is any of true, yes, on, 1; False is any
+      of false, no, off, 0; the word is compared without regard to case. }
+    function GetBool(const section, subsection, key: String; default: Boolean): Boolean;
     {** A "a b" pair read as two integers. Returns False, and leaves a and b as
       the caller set them, when the key is absent or malformed. }
     function GetInt2(const section, subsection, key: String; var a, b: LongInt): Boolean;
@@ -95,6 +99,8 @@ type
     procedure SetValue(const section, subsection, key, value: String);
     {** Like SetValue, with the value given as an integer. }
     procedure SetInt(const section, subsection, key: String; value: LongInt);
+    {** Like SetValue, with the value written as the boolean true or false. }
+    procedure SetBool(const section, subsection, key: String; value: Boolean);
     {** Append a value for a key without disturbing any existing line, so a key
       can carry several values (read back with GetValues). }
     procedure AddValue(const section, subsection, key, value: String);
@@ -535,6 +541,20 @@ begin
   else GetInt := default;
 end;
 
+function TConfig.GetBool(const section, subsection, key: String;
+  default: Boolean): Boolean;
+var
+  s: String;
+begin
+  s := LowerCase(Trim(Get(section, subsection, key, '')));
+  if (s = 'true') or (s = 'yes') or (s = 'on') or (s = '1') then
+    GetBool := True
+  else if (s = 'false') or (s = 'no') or (s = 'off') or (s = '0') then
+    GetBool := False
+  else
+    GetBool := default;
+end;
+
 function TConfig.GetInt2(const section, subsection, key: String;
   var a, b: LongInt): Boolean;
 var
@@ -665,6 +685,14 @@ end;
 procedure TConfig.SetInt(const section, subsection, key: String; value: LongInt);
 begin
   SetValue(section, subsection, key, IntToStr(value));
+end;
+
+procedure TConfig.SetBool(const section, subsection, key: String; value: Boolean);
+begin
+  if value then
+    SetValue(section, subsection, key, 'true')
+  else
+    SetValue(section, subsection, key, 'false');
 end;
 
 procedure TConfig.DeleteKey(const section, subsection, key: String);
