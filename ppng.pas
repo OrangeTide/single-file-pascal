@@ -821,8 +821,7 @@ begin
       1: begin r := s[0]; g := r; b := r; a := 255; end;
       2: begin r := s[0]; g := r; b := r; a := s[1]; end;
       3: begin r := s[0]; g := s[1]; b := s[2]; a := 255; end;
-    else
-      begin r := s[0]; g := s[1]; b := s[2]; a := s[3]; end;
+    else begin r := s[0]; g := s[1]; b := s[2]; a := s[3]; end;
     end;
     case desired of
       1: dptr[0] := LumaByte(r, g, b);
@@ -856,8 +855,7 @@ begin
       1: begin r := s[0]; g := r; b := r; a := 65535; end;
       2: begin r := s[0]; g := r; b := r; a := s[1]; end;
       3: begin r := s[0]; g := s[1]; b := s[2]; a := 65535; end;
-    else
-      begin r := s[0]; g := s[1]; b := s[2]; a := s[3]; end;
+    else begin r := s[0]; g := s[1]; b := s[2]; a := s[3]; end;
     end;
     case desired of
       1: dptr[0] := Luma16(r, g, b);
