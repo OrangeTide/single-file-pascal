@@ -72,9 +72,30 @@ jobs:
       - name: Install FPC (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y fpc
+      # The lazarus package bundles FPC but does not put fpc.exe on PATH, so
+      # locate it after install and add its directory for the bash steps.
       - name: Install FPC (Windows)
         if: runner.os == 'Windows'
-        run: choco install lazarus -y
+        shell: pwsh
+        run: |
+          choco install lazarus -y --no-progress
+          $roots = @('C:\lazarus', 'C:\tools\lazarus',
+            'C:\ProgramData\chocolatey\lib\lazarus')
+          $fpc = $null
+          foreach ($r in $roots) {
+            if (Test-Path $r) {
+              $fpc = Get-ChildItem -Path $r -Recurse -Filter fpc.exe `
+                -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($fpc) { break }
+            }
+          }
+          if (-not $fpc) {
+            $fpc = Get-ChildItem -Path 'C:\' -Recurse -Filter fpc.exe `
+              -ErrorAction SilentlyContinue | Select-Object -First 1
+          }
+          if (-not $fpc) { throw 'fpc.exe not found after install' }
+          Write-Host "fpc at $($fpc.DirectoryName)"
+          Add-Content -Path $env:GITHUB_PATH -Value $fpc.DirectoryName
       - name: Compile the units and test programs
         run: |
           mkdir -p build
