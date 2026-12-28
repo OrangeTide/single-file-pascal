@@ -765,6 +765,76 @@ full test suite on x86_64 and aarch64 Linux. Both are little-endian, so for now
 the big-endian path rests on this construction rather than a CI run against a
 big-endian target.
 
+## Roadmap
+
+Each unit carries its own age in the `Created` and `Updated` dates in its header;
+the collection has no single version number and no release tags. This section
+tracks work that is planned or under consideration, per unit, with a final bucket
+for collection-wide ideas that have no home yet. Nothing here is a commitment.
+
+### ppng
+
+- A PNG writer, so a program can save as well as load.
+- APNG animation decoding.
+
+### pgif
+
+- None planned. The unit decodes GIF87a and GIF89a and does not write GIF.
+
+### Unassigned
+
+Candidate units not yet started, each a single file in the same spirit:
+
+- `pgimage`, a thin convenience layer that picks `ppng` or `pgif` by content.
+- `pfs`, a virtual directory model for grouping several asset sources.
+- `pfont`, glyph rasterisation. This likely needs a C dependency, so it may be
+  two files rather than one.
+
+## Changelog
+
+Notable changes to each unit, newest first. The dates match the `Updated` field
+in each unit's header.
+
+### ppng
+
+- **2026-12-27** Tidy the internal case and else blocks.
+- **2026-12-16** Add the vertical-flip and premultiply-alpha options.
+- **2026-12-15** First version: a PNG baseline decoder (all colour types, bit
+  depths 1 to 16, every scanline filter, and Adam7 interlacing), a
+  16-bit-per-channel output path, a size guard for untrusted input, and
+  greyscale and truecolor `tRNS` transparency.
+
+### pgif
+
+- **2026-12-27** First version: a GIF87a and GIF89a loader with global and local
+  colour tables, LZW image data, interlacing, graphic-control transparency and
+  frame disposal, and the NETSCAPE loop count. Reports the native channel count.
+
+### pconfig
+
+- **2026-12-28** Add a gitconfig-style writer and create the target directory on
+  save.
+- **2026-12-27** First version: a reader for git's config file format.
+
+### pdata
+
+- **2026-12-27** First version: a locator for an app's read-only asset directory.
+
+### phash
+
+- **2026-12-27** First version: streaming SHA-256 and MD5 with buffer and file
+  helpers.
+
+### pfontfind
+
+- **2026-12-27** First version: a runtime locator for a usable system TrueType
+  font.
+
+### sdl3
+
+- **2026-12-28** First version: a runtime-loaded SDL3 binding with the `sdl3util`
+  companion unit.
+
 ## License
 
 Machine-written code, placed in the public domain.
