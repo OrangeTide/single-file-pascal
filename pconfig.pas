@@ -102,7 +102,8 @@ type
       changes, and a value is quoted only when it would not otherwise read back
       unchanged. }
     function SaveToString: String;
-    {** Write SaveToString to a file. Returns False when the file cannot be
+    {** Write SaveToString to a file, creating its directory if it is absent.
+      Returns False when the directory cannot be made or the file cannot be
       written. }
     function Save(const path: String): Boolean;
 
@@ -753,7 +754,12 @@ end;
 function TConfig.Save(const path: String): Boolean;
 var
   sl: TStringList;
+  dir: String;
 begin
+  Save := False;
+  dir := ExtractFileDir(path);
+  if (dir <> '') and not DirectoryExists(dir) then
+    if not ForceDirectories(dir) then exit;
   sl := TStringList.Create;
   try
     sl.Text := SaveToString;
