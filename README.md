@@ -402,6 +402,24 @@ palette entry, the single bit of transparency a GIF frame can carry; the colour
 channels of the other pixels are preserved. These calls do not apply the
 per-thread flip or premultiply switches, which belong to loading.
 
+An animation writes through the same `TPgifAnimation` the loader returns, so a
+clip can be loaded, edited, and saved.
+
+```pascal
+function PgifWriteAnimation(const fileName: String; anim: PPgifAnimation): Boolean;
+
+function PgifWriteAnimationToMemory(anim: PPgifAnimation;
+  out outLen: LongInt): PByte;
+```
+
+Each frame is reduced to its own local colour table, `delays` carry over frame
+by frame, and `loopCount` becomes a NETSCAPE loop extension unless it is 1, the
+single-iteration default. The writer expects whole composited frames, the shape
+the loader produces, not the partial rectangles a GIF may store internally. When
+any frame has transparent pixels, every frame restores to the background between
+frames so transparency replays correctly; a fully opaque clip leaves each frame
+in place instead, which keeps its reported channel count at 3.
+
 ## LZW with plzw
 
 `plzw.pas` is the variable-width LZW codec that GIF and TIFF image data uses. It
@@ -916,9 +934,11 @@ in each unit's header.
 
 ### pgif
 
-- **2026-12-28** Add a GIF89a writer: palette indices directly, or RGB and RGBA
-  pixels reduced to a palette by an exact or median-cut quantiser. Decode the
-  LZW image data through the shared `plzw` codec.
+- **2026-12-28** Add a GIF89a writer: palette indices directly, RGB and RGBA
+  pixels reduced to a palette by an exact or median-cut quantiser, and whole
+  animations with per-frame delays and the loop count. Size the colour table for
+  a full 256 entries, and decode the LZW image data through the shared `plzw`
+  codec.
 - **2026-12-27** First version: a GIF87a and GIF89a loader with global and local
   colour tables, LZW image data, interlacing, graphic-control transparency and
   frame disposal, and the NETSCAPE loop count. Reports the native channel count.

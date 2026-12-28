@@ -963,6 +963,51 @@ begin
   end;
 end;
 
+{ Load the animation corpus, write it back, reload it, and confirm the frame
+  count, loop count, delays, and every frame pixel survive the round trip. The
+  frames use few colours, so the exact palette keeps them lossless. }
+procedure CheckWriteAnimation;
+var
+  a, b: PPgifAnimation;
+  buf: PByte;
+  len, f, i, frameLen: LongInt;
+  ok: Boolean;
+begin
+  a := PgifLoadAnimation(dataDir + 'anim.gif', 0);
+  if a = nil then begin Fail('write animation', PgifFailureReason); exit; end;
+  try
+    buf := PgifWriteAnimationToMemory(a, len);
+    if buf = nil then begin Fail('write animation', PgifFailureReason); exit; end;
+    try
+      b := PgifLoadAnimationFromMemory(buf, len, 0);
+      if b = nil then begin Fail('write animation', PgifFailureReason); exit; end;
+      try
+        if (b^.frameCount <> a^.frameCount) or (b^.width <> a^.width)
+          or (b^.height <> a^.height) or (b^.channels <> a^.channels)
+          or (b^.loopCount <> a^.loopCount) then begin
+          Fail('write animation', 'metadata changed'); exit;
+        end;
+        frameLen := a^.width * a^.height * a^.channels;
+        ok := True;
+        for f := 0 to a^.frameCount - 1 do begin
+          if b^.delays[f] <> a^.delays[f] then ok := False;
+          for i := 0 to frameLen - 1 do
+            if (b^.pixels + Int64(f) * frameLen)[i]
+              <> (a^.pixels + Int64(f) * frameLen)[i] then ok := False;
+        end;
+        if ok then Pass('write animation')
+        else Fail('write animation', 'frames or delays differ');
+      finally
+        PgifFreeAnimation(b);
+      end;
+    finally
+      PgifFree(buf);
+    end;
+  finally
+    PgifFreeAnimation(a);
+  end;
+end;
+
 { ---- Main ---- }
 
 begin
@@ -993,6 +1038,7 @@ begin
   CheckWriteRgb;
   CheckWriteRgba;
   CheckWriteQuantize;
+  CheckWriteAnimation;
 
   WriteLn;
   WriteLn(Format('%d passed, %d failed', [passCount, failCount]));

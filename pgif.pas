@@ -8,11 +8,11 @@ unit pgif;
   LZW image data, interlacing, the graphic-control transparency and frame
   disposal methods, and the NETSCAPE loop extension. Frames come back fully
   composited onto the logical screen as a flat 8-bit-per-channel buffer. It also
-  writes single-frame GIF89a, either from palette indices or from RGB and RGBA
-  pixels it reduces to a palette, keeping a 256-colour image exactly and median-
-  cutting a richer one. The API is flat and returns nil or False on failure
-  rather than raising; a per-thread reason string explains the last failure. See
-  README.md for the contract. }
+  writes GIF89a, either from palette indices or from RGB and RGBA pixels it
+  reduces to a palette, keeping a 256-colour image exactly and median-cutting a
+  richer one, and it writes whole animations back out. The API is flat and
+  returns nil or False on failure rather than raising; a per-thread reason string
+  explains the last failure. See README.md for the contract. }
 
 {$mode objfpc}{$H+}
 
@@ -97,6 +97,20 @@ function PgifWrite(const fileName: String; width, height, channels: LongInt;
 { Encode the same GIF into a freshly allocated buffer, with its length in outLen.
   Returns nil on failure; free the result with PgifFree. }
 function PgifWriteToMemory(width, height, channels: LongInt; pixels: PByte;
+  out outLen: LongInt): PByte;
+
+{ Write a multi-frame GIF89a from a TPgifAnimation, the shape PgifLoadAnimation
+  returns, so an animation can be loaded, changed, and saved. Each frame is
+  reduced to its own local colour table. delays carry over frame by frame, and
+  loopCount becomes a NETSCAPE loop extension unless it is 1. A frame with
+  transparent pixels makes every frame restore to the background between frames,
+  so transparency replays correctly. Returns False on failure; see
+  PgifFailureReason. }
+function PgifWriteAnimation(const fileName: String; anim: PPgifAnimation): Boolean;
+
+{ Encode the same animation into a freshly allocated buffer, with its length in
+  outLen. Returns nil on failure; free the result with PgifFree. }
+function PgifWriteAnimationToMemory(anim: PPgifAnimation;
   out outLen: LongInt): PByte;
 
 { Set per-thread size limits for later load calls. A value of 0, the default,
@@ -1335,6 +1349,122 @@ begin
   if palCount = 0 then palCount := 1;   { a GIF needs at least one colour }
 end;
 
+{ ---- GIF animation writing ---- }
+
+type
+  { One frame reduced to a palette, held through the two passes the animation
+    writer makes: one to quantise and learn whether any frame is transparent,
+    one to emit. }
+  TQFrame = record
+    indices, palette: PByte;
+    palCount, transIndex: LongInt;
+  end;
+
+{ Append one animation frame: its graphic-control extension (disposal, delay,
+  and transparency), then a full-screen image descriptor with a local colour
+  table and the LZW data. }
+procedure WriteAnimFrame(var w: TGifWriter; width, height: LongInt;
+  const fr: TQFrame; delay, disposal: LongInt);
+var
+  minCodeSize, tableSize, i: LongInt;
+  flags: Byte;
+begin
+  minCodeSize := MinCodeSizeFor(fr.palCount);
+  tableSize := 1 shl minCodeSize;
+
+  { Graphic control extension. }
+  WByte(w, BlockExtension);
+  WByte(w, ExtGraphicCtl);
+  WByte(w, 4);
+  flags := Byte((disposal shl 2));
+  if fr.transIndex >= 0 then flags := flags or 1;
+  WByte(w, flags);
+  WU16(w, delay);
+  if fr.transIndex >= 0 then WByte(w, Byte(fr.transIndex)) else WByte(w, 0);
+  WByte(w, 0);
+
+  { Image descriptor with a local colour table. }
+  WByte(w, BlockImage);
+  WU16(w, 0); WU16(w, 0);
+  WU16(w, width); WU16(w, height);
+  WByte(w, Byte($80 or (minCodeSize - 1)));   { LCT present, its size }
+
+  WBytes(w, fr.palette, fr.palCount * 3);
+  for i := fr.palCount to tableSize - 1 do begin
+    WByte(w, 0); WByte(w, 0); WByte(w, 0);
+  end;
+
+  WriteImageData(w, fr.indices, width * height, minCodeSize);
+end;
+
+{ Build a whole multi-frame GIF89a into w. }
+procedure WriteAnimation(var w: TGifWriter; anim: PPgifAnimation);
+var
+  frames: array of TQFrame;
+  width, height, channels, n, f, disposal, delay: LongInt;
+  frameBytes: Int64;
+  anyTrans: Boolean;
+begin
+  width := anim^.width;
+  height := anim^.height;
+  channels := anim^.channels;
+  n := anim^.frameCount;
+  if (width <= 0) or (height <= 0) then Die('gif: bad image dimensions');
+  if (channels < 1) or (channels > 4) then Die('gif: channels must be 1..4');
+  if n < 1 then Die('gif: no image frames');
+  if anim^.pixels = nil then Die('gif: empty input');
+  frameBytes := Int64(width) * height * channels;
+
+  SetLength(frames, n);
+  for f := 0 to n - 1 do begin frames[f].indices := nil; frames[f].palette := nil; end;
+  try
+    anyTrans := False;
+    for f := 0 to n - 1 do begin
+      QuantizeToIndexed(anim^.pixels + Int64(f) * frameBytes, width, height,
+        channels, frames[f].indices, frames[f].palette,
+        frames[f].palCount, frames[f].transIndex);
+      if frames[f].transIndex >= 0 then anyTrans := True;
+    end;
+    { Full composited frames replay correctly either by overwriting opaque
+      pixels (do not dispose) or, when transparency is in play, by clearing the
+      canvas between frames (restore to background). }
+    if anyTrans then disposal := 2 else disposal := 0;
+
+    { Header and logical screen descriptor, no global colour table. }
+    WByte(w, Ord('G')); WByte(w, Ord('I')); WByte(w, Ord('F'));
+    WByte(w, Ord('8')); WByte(w, Ord('9')); WByte(w, Ord('a'));
+    WU16(w, width);
+    WU16(w, height);
+    WByte(w, $70);     { no GCT, 8-bit colour resolution }
+    WByte(w, 0);       { background colour index }
+    WByte(w, 0);       { pixel aspect ratio }
+
+    { NETSCAPE loop extension, unless the single-iteration default applies. }
+    if anim^.loopCount <> 1 then begin
+      WByte(w, BlockExtension);
+      WByte(w, ExtApplication);
+      WByte(w, 11);
+      WBytes(w, PByte(PChar('NETSCAPE2.0')), 11);
+      WByte(w, 3);     { sub-block length }
+      WByte(w, 1);     { loop sub-block id }
+      WU16(w, anim^.loopCount);
+      WByte(w, 0);     { terminator }
+    end;
+
+    for f := 0 to n - 1 do begin
+      if anim^.delays <> nil then delay := anim^.delays[f] else delay := 0;
+      WriteAnimFrame(w, width, height, frames[f], delay, disposal);
+    end;
+
+    WByte(w, BlockTrailer);
+  finally
+    for f := 0 to n - 1 do begin
+      if frames[f].indices <> nil then FreeMem(frames[f].indices);
+      if frames[f].palette <> nil then FreeMem(frames[f].palette);
+    end;
+  end;
+end;
+
 { ---- Public API ---- }
 
 function PgifLoadFromMemory(data: PByte; len: LongInt;
@@ -1560,6 +1690,52 @@ begin
   try
     if WriteFileBytes(fileName, buf, len) then
       PgifWriteIndexed := True
+    else
+      gReason := 'cannot write file';
+  finally
+    FreeMem(buf);
+  end;
+end;
+
+function PgifWriteAnimationToMemory(anim: PPgifAnimation;
+  out outLen: LongInt): PByte;
+var
+  w: TGifWriter;
+begin
+  gReason := '';
+  outLen := 0;
+  PgifWriteAnimationToMemory := nil;
+  if anim = nil then begin gReason := 'empty input'; exit; end;
+  WInit(w, 1024);
+  try
+    try
+      WriteAnimation(w, anim);
+      PgifWriteAnimationToMemory := GetMem(w.len);
+      Move(w.buf^, PgifWriteAnimationToMemory^, w.len);
+      outLen := w.len;
+    except
+      on e: Exception do begin
+        gReason := e.Message;
+        PgifWriteAnimationToMemory := nil;
+        outLen := 0;
+      end;
+    end;
+  finally
+    WFree(w);
+  end;
+end;
+
+function PgifWriteAnimation(const fileName: String; anim: PPgifAnimation): Boolean;
+var
+  buf: PByte;
+  len: LongInt;
+begin
+  PgifWriteAnimation := False;
+  buf := PgifWriteAnimationToMemory(anim, len);
+  if buf = nil then exit;
+  try
+    if WriteFileBytes(fileName, buf, len) then
+      PgifWriteAnimation := True
     else
       gReason := 'cannot write file';
   finally
