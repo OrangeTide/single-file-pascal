@@ -1,6 +1,7 @@
-# Makefile : build and test the ppng PNG loader, the pgif GIF loader, the
-# pconfig settings reader, the pdata asset-directory locator, the phash
-# SHA-256/MD5 unit, the pfontfind system-font locator, and the sdl3 binding.
+# Makefile : build and test the ppng PNG loader, the pgif GIF loader, the plzw
+# LZW codec, the pconfig settings reader, the pdata asset-directory locator, the
+# phash SHA-256/MD5 unit, the pfontfind system-font locator, and the sdl3
+# binding.
 # SPDX-License-Identifier: Unlicense OR CC0-1.0
 
 FPC      ?= fpc
@@ -19,6 +20,12 @@ GTESTSRC := tests/test_pgif.pas
 GTESTBIN := $(BUILD)/test_pgif
 GFUZZSRC := tests/fuzz_pgif.pas
 GFUZZBIN := $(BUILD)/fuzz_pgif
+
+LZWUNIT  := plzw.pas
+LTESTSRC := tests/test_plzw.pas
+LTESTBIN := $(BUILD)/test_plzw
+LFUZZSRC := tests/fuzz_plzw.pas
+LFUZZBIN := $(BUILD)/fuzz_plzw
 
 CFGUNIT  := pconfig.pas
 CTESTSRC := tests/test_pconfig.pas
@@ -60,13 +67,17 @@ STAMP    := $(DATA)/.generated
 
 .PHONY: all test data leakcheck memcheck rtcheck fuzz fuzz-valgrind clean help
 
-all: $(TESTBIN) $(GTESTBIN) $(CTESTBIN) $(DTESTBIN) $(HTESTBIN) $(FTESTBIN) $(SMOKEBIN)
+all: $(TESTBIN) $(GTESTBIN) $(LTESTBIN) $(CTESTBIN) $(DTESTBIN) $(HTESTBIN) $(FTESTBIN) $(SMOKEBIN)
 
 $(TESTBIN): $(TESTSRC) $(UNIT) | $(BUILD)
 	$(FPC) $(FPCFLAGS) -FU$(BUILD) -FE$(BUILD) $(TESTSRC)
 
-$(GTESTBIN): $(GTESTSRC) $(GIFUNIT) | $(BUILD)
+# pgif uses plzw for its LZW decode, so the GIF suite depends on both units.
+$(GTESTBIN): $(GTESTSRC) $(GIFUNIT) $(LZWUNIT) | $(BUILD)
 	$(FPC) $(FPCFLAGS) -FU$(BUILD) -FE$(BUILD) $(GTESTSRC)
+
+$(LTESTBIN): $(LTESTSRC) $(LZWUNIT) | $(BUILD)
+	$(FPC) $(FPCFLAGS) -FU$(BUILD) -FE$(BUILD) $(LTESTSRC)
 
 $(CTESTBIN): $(CTESTSRC) $(CFGUNIT) | $(BUILD)
 	$(FPC) $(FPCFLAGS) -FU$(BUILD) -FE$(BUILD) $(CTESTSRC)
@@ -97,9 +108,10 @@ $(STAMP): tests/gen.sh $(PNMSRC)
 
 # Build and run every test suite. The config suite parses in-memory text and a
 # temp file, so it needs no corpus.
-test: $(STAMP) $(TESTBIN) $(GTESTBIN) $(CTESTBIN) $(DTESTBIN) $(HTESTBIN) $(FTESTBIN) $(SMOKEBIN)
+test: $(STAMP) $(TESTBIN) $(GTESTBIN) $(LTESTBIN) $(CTESTBIN) $(DTESTBIN) $(HTESTBIN) $(FTESTBIN) $(SMOKEBIN)
 	$(TESTBIN) $(DATA)
 	$(GTESTBIN) $(DATA)
+	$(LTESTBIN)
 	$(CTESTBIN)
 	$(DTESTBIN)
 	$(HTESTBIN)
@@ -113,11 +125,12 @@ test: $(STAMP) $(TESTBIN) $(GTESTBIN) $(CTESTBIN) $(DTESTBIN) $(HTESTBIN) $(FTES
 leakcheck: $(STAMP) | $(BUILD)
 	$(FPC) $(FPCFLAGS) -gh -gl -FU$(BUILD) -FE$(BUILD) $(TESTSRC)
 	$(FPC) $(FPCFLAGS) -gh -gl -FU$(BUILD) -FE$(BUILD) $(GTESTSRC)
+	$(FPC) $(FPCFLAGS) -gh -gl -FU$(BUILD) -FE$(BUILD) $(LTESTSRC)
 	$(FPC) $(FPCFLAGS) -gh -gl -FU$(BUILD) -FE$(BUILD) $(CTESTSRC)
 	$(FPC) $(FPCFLAGS) -gh -gl -FU$(BUILD) -FE$(BUILD) $(DTESTSRC)
 	$(FPC) $(FPCFLAGS) -gh -gl -FU$(BUILD) -FE$(BUILD) $(HTESTSRC)
 	$(FPC) $(FPCFLAGS) -gh -gl -FU$(BUILD) -FE$(BUILD) $(FTESTSRC)
-	@out="$$($(TESTBIN) $(DATA) 2>&1; $(GTESTBIN) $(DATA) 2>&1; $(CTESTBIN) 2>&1; $(DTESTBIN) 2>&1; $(HTESTBIN) 2>&1; $(FTESTBIN) 2>&1)"; \
+	@out="$$($(TESTBIN) $(DATA) 2>&1; $(GTESTBIN) $(DATA) 2>&1; $(LTESTBIN) 2>&1; $(CTESTBIN) 2>&1; $(DTESTBIN) 2>&1; $(HTESTBIN) 2>&1; $(FTESTBIN) 2>&1)"; \
 	  echo "$$out"; \
 	  if echo "$$out" | grep -qE '[1-9][0-9]* unfreed memory block'; then \
 	    echo 'FAIL: heaptrc reported unfreed memory'; exit 1; \
@@ -125,11 +138,13 @@ leakcheck: $(STAMP) | $(BUILD)
 	  echo 'leakcheck: no unfreed blocks'
 
 # Deeper leak and memory-error check using valgrind on the plain binaries.
-memcheck: $(STAMP) $(TESTBIN) $(GTESTBIN) $(CTESTBIN) $(DTESTBIN) $(HTESTBIN) $(FTESTBIN)
+memcheck: $(STAMP) $(TESTBIN) $(GTESTBIN) $(LTESTBIN) $(CTESTBIN) $(DTESTBIN) $(HTESTBIN) $(FTESTBIN)
 	valgrind --error-exitcode=1 --leak-check=full --errors-for-leak-kinds=all \
 	  $(TESTBIN) $(DATA)
 	valgrind --error-exitcode=1 --leak-check=full --errors-for-leak-kinds=all \
 	  $(GTESTBIN) $(DATA)
+	valgrind --error-exitcode=1 --leak-check=full --errors-for-leak-kinds=all \
+	  $(LTESTBIN)
 	valgrind --error-exitcode=1 --leak-check=full --errors-for-leak-kinds=all \
 	  $(CTESTBIN)
 	valgrind --error-exitcode=1 --leak-check=full --errors-for-leak-kinds=all \
@@ -145,12 +160,14 @@ rtcheck: $(STAMP) | $(BUILD)
 	mkdir -p $(BUILD)/rt
 	$(FPC) $(FPCFLAGS) $(RTFLAGS) -FU$(BUILD)/rt -FE$(BUILD)/rt $(TESTSRC)
 	$(FPC) $(FPCFLAGS) $(RTFLAGS) -FU$(BUILD)/rt -FE$(BUILD)/rt $(GTESTSRC)
+	$(FPC) $(FPCFLAGS) $(RTFLAGS) -FU$(BUILD)/rt -FE$(BUILD)/rt $(LTESTSRC)
 	$(FPC) $(FPCFLAGS) $(RTFLAGS) -FU$(BUILD)/rt -FE$(BUILD)/rt $(CTESTSRC)
 	$(FPC) $(FPCFLAGS) $(RTFLAGS) -FU$(BUILD)/rt -FE$(BUILD)/rt $(DTESTSRC)
 	$(FPC) $(FPCFLAGS) $(RTFLAGS) -FU$(BUILD)/rt -FE$(BUILD)/rt $(HTESTSRC)
 	$(FPC) $(FPCFLAGS) $(RTFLAGS) -FU$(BUILD)/rt -FE$(BUILD)/rt $(FTESTSRC)
 	$(BUILD)/rt/test_ppng $(DATA)
 	$(BUILD)/rt/test_pgif $(DATA)
+	$(BUILD)/rt/test_plzw
 	$(BUILD)/rt/test_pconfig
 	$(BUILD)/rt/test_pdata
 	$(BUILD)/rt/test_phash
@@ -161,10 +178,12 @@ rtcheck: $(STAMP) | $(BUILD)
 fuzz: $(STAMP) | $(BUILD)
 	$(FPC) $(FPCFLAGS) -FU$(BUILD) -FE$(BUILD) $(FUZZSRC)
 	$(FPC) $(FPCFLAGS) -FU$(BUILD) -FE$(BUILD) $(GFUZZSRC)
+	$(FPC) $(FPCFLAGS) -FU$(BUILD) -FE$(BUILD) $(LFUZZSRC)
 	$(FPC) $(FPCFLAGS) -FU$(BUILD) -FE$(BUILD) $(CFUZZSRC)
 	$(FPC) $(FPCFLAGS) -FU$(BUILD) -FE$(BUILD) $(HFUZZSRC)
 	$(FUZZBIN) $(FUZZSEED) $(FUZZITER) $(DATA)
 	$(GFUZZBIN) $(FUZZSEED) $(FUZZITER) $(DATA)
+	$(LFUZZBIN) $(FUZZSEED) $(FUZZITER)
 	$(CFUZZBIN) $(FUZZSEED) $(FUZZITER)
 	$(HFUZZBIN) $(FUZZSEED) $(FUZZITER)
 
@@ -173,12 +192,15 @@ fuzz: $(STAMP) | $(BUILD)
 fuzz-valgrind: $(STAMP) | $(BUILD)
 	$(FPC) $(FPCFLAGS) -gl -FU$(BUILD) -FE$(BUILD) $(FUZZSRC)
 	$(FPC) $(FPCFLAGS) -gl -FU$(BUILD) -FE$(BUILD) $(GFUZZSRC)
+	$(FPC) $(FPCFLAGS) -gl -FU$(BUILD) -FE$(BUILD) $(LFUZZSRC)
 	$(FPC) $(FPCFLAGS) -gl -FU$(BUILD) -FE$(BUILD) $(CFUZZSRC)
 	$(FPC) $(FPCFLAGS) -gl -FU$(BUILD) -FE$(BUILD) $(HFUZZSRC)
 	valgrind --error-exitcode=1 --leak-check=full --errors-for-leak-kinds=all \
 	  $(FUZZBIN) $(FUZZSEED) 5000 $(DATA)
 	valgrind --error-exitcode=1 --leak-check=full --errors-for-leak-kinds=all \
 	  $(GFUZZBIN) $(FUZZSEED) 5000 $(DATA)
+	valgrind --error-exitcode=1 --leak-check=full --errors-for-leak-kinds=all \
+	  $(LFUZZBIN) $(FUZZSEED) 5000
 	valgrind --error-exitcode=1 --leak-check=full --errors-for-leak-kinds=all \
 	  $(CFUZZBIN) $(FUZZSEED) 5000
 	valgrind --error-exitcode=1 --leak-check=full --errors-for-leak-kinds=all \

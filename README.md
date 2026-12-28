@@ -11,6 +11,8 @@ build, with no external library to link.
 - `ppng.pas`, a PNG image loader, described below.
 - `pgif.pas`, a GIF image and animation loader with the same shape of API. See
   [GIF loading with pgif](#gif-loading-with-pgif).
+- `plzw.pas`, a variable-width LZW encoder and decoder of the kind GIF and TIFF
+  use. `pgif` decodes its image data with it. See [LZW with plzw](#lzw-with-plzw).
 - `pconfig.pas`, a reader for git's config file format. See
   [Configuration with pconfig](#configuration-with-pconfig).
 - `pdata.pas`, a locator for an app's read-only asset directory. See
@@ -350,6 +352,60 @@ screen and reject an oversized claim before any pixel buffer is allocated. The
 flip and premultiply switches are per thread, off by default, and apply to the
 first-frame and animation loaders alike. `PgifFailureReason` returns the last
 failure message for the calling thread.
+
+## LZW with plzw
+
+`plzw.pas` is the variable-width LZW codec that GIF and TIFF image data uses. It
+is one engine for both ends: `PlzwEncode` compresses a byte buffer into a packed
+code stream, and `PlzwDecode` unpacks a stream back into bytes. `pgif` decodes
+its image data through it, and a future TIFF unit can share the same code.
+
+Two things differ between the formats that use LZW, so both are parameters in a
+`TLzwConfig`. The first is the bit packing order: GIF places the least
+significant bit of a code at the lowest free bit of the output byte, while TIFF
+places the most significant bit first. The second is the moment the code width
+grows: TIFF widens one dictionary entry sooner than GIF, the quirk usually
+called "early change". `LzwGifConfig` and `LzwTiffConfig` build the right record
+for each; the same config must decode a stream that encode produced.
+
+```pascal
+uses plzw;
+
+type
+  TLzwBitOrder = (lzwLsbFirst, lzwMsbFirst);
+
+  TLzwConfig = record
+    minCodeSize: LongInt;
+    bitOrder: TLzwBitOrder;
+    earlyChange: Boolean;
+  end;
+
+function LzwGifConfig(minCodeSize: LongInt): TLzwConfig;
+function LzwTiffConfig(minCodeSize: LongInt): TLzwConfig;
+
+function PlzwEncode(const cfg: TLzwConfig; data: PByte; len: LongInt;
+  out outLen: LongInt): PByte;
+function PlzwDecode(const cfg: TLzwConfig; data: PByte; len: LongInt;
+  outBuf: PByte; outCount: LongInt): Boolean;
+
+procedure PlzwFree(p: PByte);
+function PlzwFailureReason: String;
+```
+
+`minCodeSize` is the literal code width in bits, 2 through 11. It fixes the
+reserved codes: the clear code is `1 shl minCodeSize`, the end code one past it,
+and the first dictionary entry two past it. For GIF it is the number of bits a
+palette index needs, at least 2.
+
+`PlzwEncode` returns a freshly allocated stream and its length through `outLen`;
+free it with `PlzwFree`. `PlzwDecode` writes into a caller-supplied buffer of
+`outCount` bytes, the size the caller already knows from the image geometry. It
+writes at most that many bytes: codes that would overrun are decoded and
+dropped, and a stream that ends early leaves the tail untouched, so clear the
+buffer first if that matters. It returns `False` only on a corrupt stream, with
+`PlzwFailureReason` carrying the message; a merely truncated stream returns
+`True`. Neither call raises. The unit handles only the packed code stream; the
+GIF image descriptor and its one-byte-length sub-blocks stay the caller's job.
 
 ## Configuration with pconfig
 
@@ -779,7 +835,12 @@ for collection-wide ideas that have no home yet. Nothing here is a commitment.
 
 ### pgif
 
-- None planned. The unit decodes GIF87a and GIF89a and does not write GIF.
+- None planned.
+
+### plzw
+
+- A TIFF reader or writer to share the codec. The MSB-first packing and the
+  early-change code growth are already in place for it.
 
 ### Unassigned
 
@@ -809,6 +870,11 @@ in each unit's header.
 - **2026-12-27** First version: a GIF87a and GIF89a loader with global and local
   colour tables, LZW image data, interlacing, graphic-control transparency and
   frame disposal, and the NETSCAPE loop count. Reports the native channel count.
+
+### plzw
+
+- **2026-12-28** First version: a variable-width LZW encoder and decoder with
+  the GIF (LSB-first) and TIFF (MSB-first, early-change) conventions.
 
 ### pconfig
 
