@@ -154,7 +154,7 @@ jobs:
           make -C "fpc-$FPCVER/compiler" cycle \
             CPU_TARGET=powerpc64 OS_TARGET=linux BINUTILSPREFIX=powerpc64-linux-gnu-
       - name: Install QEMU user-mode
-        run: sudo apt-get install -y qemu-user-static
+        run: sudo apt-get install -y qemu-user
       - name: Cross build and run both suites big-endian under QEMU
         env:
           QEMU_LD_PREFIX: /usr/powerpc64-linux-gnu
@@ -167,7 +167,7 @@ jobs:
           mkdir -p build
           for t in test_ppng test_pgif; do
             echo "=== $t (powerpc64, big-endian) ==="
-            qemu-ppc64-static "$ppc" -Tlinux -XPpowerpc64-linux-gnu- \
+            qemu-ppc64 "$ppc" -Tlinux -XPpowerpc64-linux-gnu- \
               -Fu"$rtl" -Fu. -FUbuild -FEbuild "tests/$t.pas"
-            qemu-ppc64-static "build/$t" tests/data
+            qemu-ppc64 "build/$t" tests/data
           done
