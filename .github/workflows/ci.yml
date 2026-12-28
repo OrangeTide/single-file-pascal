@@ -49,6 +49,10 @@ jobs:
 
   # Prove the loader compiles cleanly on each OS. No corpus or valgrind here,
   # so this needs only FPC.
+  #
+  # TODO: macOS is not built here. GitHub's macOS runners are unreliable to get,
+  # so find a host that can test macOS builds on a regular schedule and wire it
+  # in. Until then macOS is unverified in CI.
   build:
     strategy:
       fail-fast: false
@@ -56,8 +60,6 @@ jobs:
         include:
           - os: ubuntu-latest
             name: linux-x86_64
-          - os: macos-14
-            name: macos-aarch64
           - os: windows-latest
             name: windows-x86_64
     runs-on: ${{ matrix.os }}
@@ -70,9 +72,6 @@ jobs:
       - name: Install FPC (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y fpc
-      - name: Install FPC (macOS)
-        if: runner.os == 'macOS'
-        run: brew install fpc
       - name: Install FPC (Windows)
         if: runner.os == 'Windows'
         run: choco install lazarus -y
