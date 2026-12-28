@@ -1,4 +1,5 @@
-# Makefile : build and test the ppng PNG loader and the pgif GIF loader.
+# Makefile : build and test the ppng PNG loader, the pgif GIF loader, and the
+# pconfig settings reader.
 # SPDX-License-Identifier: Unlicense OR CC0-1.0
 
 FPC      ?= fpc
@@ -18,21 +19,36 @@ GTESTBIN := $(BUILD)/test_pgif
 GFUZZSRC := tests/fuzz_pgif.pas
 GFUZZBIN := $(BUILD)/fuzz_pgif
 
+CFGUNIT  := pconfig.pas
+CTESTSRC := tests/test_pconfig.pas
+CTESTBIN := $(BUILD)/test_pconfig
+CFUZZSRC := tests/fuzz_pconfig.pas
+CFUZZBIN := $(BUILD)/fuzz_pconfig
+
+# FPC runtime checks: range, overflow, stack, object range, and assertions. The
+# nearest FPC equivalent of a UBSan pass. ASan and UBSan proper instrument C and
+# C++ through gcc or clang and do not apply to FPC-generated code; the memcheck
+# target covers the memory-error side with valgrind.
+RTFLAGS  := -Cr -Co -Ct -CR -Sa
+
 FUZZSEED ?= 1
 FUZZITER ?= 500000
 
 PNMSRC   := $(wildcard $(DATA)/*.ppm) $(wildcard $(DATA)/*.pgm)
 STAMP    := $(DATA)/.generated
 
-.PHONY: all test data leakcheck memcheck fuzz fuzz-valgrind clean help
+.PHONY: all test data leakcheck memcheck rtcheck fuzz fuzz-valgrind clean help
 
-all: $(TESTBIN) $(GTESTBIN)
+all: $(TESTBIN) $(GTESTBIN) $(CTESTBIN)
 
 $(TESTBIN): $(TESTSRC) $(UNIT) | $(BUILD)
 	$(FPC) $(FPCFLAGS) -FU$(BUILD) -FE$(BUILD) $(TESTSRC)
 
 $(GTESTBIN): $(GTESTSRC) $(GIFUNIT) | $(BUILD)
 	$(FPC) $(FPCFLAGS) -FU$(BUILD) -FE$(BUILD) $(GTESTSRC)
+
+$(CTESTBIN): $(CTESTSRC) $(CFGUNIT) | $(BUILD)
+	$(FPC) $(FPCFLAGS) -FU$(BUILD) -FE$(BUILD) $(CTESTSRC)
 
 $(BUILD):
 	mkdir -p $(BUILD)
@@ -43,46 +59,68 @@ $(STAMP): tests/gen.sh $(PNMSRC)
 	sh tests/gen.sh
 	touch $@
 
-# Build and run both test suites.
-test: $(STAMP) $(TESTBIN) $(GTESTBIN)
+# Build and run every test suite. The config suite parses in-memory text and a
+# temp file, so it needs no corpus.
+test: $(STAMP) $(TESTBIN) $(GTESTBIN) $(CTESTBIN)
 	$(TESTBIN) $(DATA)
 	$(GTESTBIN) $(DATA)
+	$(CTESTBIN)
 
 # Leak check using the Free Pascal heap trace unit (heaptrc). heaptrc reports
 # "unfreed" blocks when any leak, so fail if either suite's report mentions any.
 leakcheck: $(STAMP) | $(BUILD)
 	$(FPC) $(FPCFLAGS) -gh -gl -FU$(BUILD) -FE$(BUILD) $(TESTSRC)
 	$(FPC) $(FPCFLAGS) -gh -gl -FU$(BUILD) -FE$(BUILD) $(GTESTSRC)
-	@out="$$($(TESTBIN) $(DATA) 2>&1; $(GTESTBIN) $(DATA) 2>&1)"; echo "$$out"; \
+	$(FPC) $(FPCFLAGS) -gh -gl -FU$(BUILD) -FE$(BUILD) $(CTESTSRC)
+	@out="$$($(TESTBIN) $(DATA) 2>&1; $(GTESTBIN) $(DATA) 2>&1; $(CTESTBIN) 2>&1)"; \
+	  echo "$$out"; \
 	  if echo "$$out" | grep -q unfreed; then \
 	    echo 'FAIL: heaptrc reported unfreed memory'; exit 1; \
 	  fi; \
 	  echo 'leakcheck: no unfreed blocks'
 
 # Deeper leak and memory-error check using valgrind on the plain binaries.
-memcheck: $(STAMP) $(TESTBIN) $(GTESTBIN)
+memcheck: $(STAMP) $(TESTBIN) $(GTESTBIN) $(CTESTBIN)
 	valgrind --error-exitcode=1 --leak-check=full --errors-for-leak-kinds=all \
 	  $(TESTBIN) $(DATA)
 	valgrind --error-exitcode=1 --leak-check=full --errors-for-leak-kinds=all \
 	  $(GTESTBIN) $(DATA)
+	valgrind --error-exitcode=1 --leak-check=full --errors-for-leak-kinds=all \
+	  $(CTESTBIN)
+
+# Build each suite with the runtime checks on, in a separate output dir so the
+# checked units never mix with the plain ones, then run them.
+rtcheck: $(STAMP) | $(BUILD)
+	mkdir -p $(BUILD)/rt
+	$(FPC) $(FPCFLAGS) $(RTFLAGS) -FU$(BUILD)/rt -FE$(BUILD)/rt $(TESTSRC)
+	$(FPC) $(FPCFLAGS) $(RTFLAGS) -FU$(BUILD)/rt -FE$(BUILD)/rt $(GTESTSRC)
+	$(FPC) $(FPCFLAGS) $(RTFLAGS) -FU$(BUILD)/rt -FE$(BUILD)/rt $(CTESTSRC)
+	$(BUILD)/rt/test_ppng $(DATA)
+	$(BUILD)/rt/test_pgif $(DATA)
+	$(BUILD)/rt/test_pconfig
 
 # Mutation fuzzers. Deterministic: override FUZZSEED and FUZZITER to vary or
 # extend a run. A failure reproduces by rerunning with the same values.
 fuzz: $(STAMP) | $(BUILD)
 	$(FPC) $(FPCFLAGS) -FU$(BUILD) -FE$(BUILD) $(FUZZSRC)
 	$(FPC) $(FPCFLAGS) -FU$(BUILD) -FE$(BUILD) $(GFUZZSRC)
+	$(FPC) $(FPCFLAGS) -FU$(BUILD) -FE$(BUILD) $(CFUZZSRC)
 	$(FUZZBIN) $(FUZZSEED) $(FUZZITER) $(DATA)
 	$(GFUZZBIN) $(FUZZSEED) $(FUZZITER) $(DATA)
+	$(CFUZZBIN) $(FUZZSEED) $(FUZZITER)
 
 # Fuzz under valgrind to catch invalid reads/writes and leaks that do not
 # crash. Fewer iterations, since valgrind is far slower.
 fuzz-valgrind: $(STAMP) | $(BUILD)
 	$(FPC) $(FPCFLAGS) -gl -FU$(BUILD) -FE$(BUILD) $(FUZZSRC)
 	$(FPC) $(FPCFLAGS) -gl -FU$(BUILD) -FE$(BUILD) $(GFUZZSRC)
+	$(FPC) $(FPCFLAGS) -gl -FU$(BUILD) -FE$(BUILD) $(CFUZZSRC)
 	valgrind --error-exitcode=1 --leak-check=full --errors-for-leak-kinds=all \
 	  $(FUZZBIN) $(FUZZSEED) 5000 $(DATA)
 	valgrind --error-exitcode=1 --leak-check=full --errors-for-leak-kinds=all \
 	  $(GFUZZBIN) $(FUZZSEED) 5000 $(DATA)
+	valgrind --error-exitcode=1 --leak-check=full --errors-for-leak-kinds=all \
+	  $(CFUZZBIN) $(FUZZSEED) 5000
 
 clean:
 	rm -rf $(BUILD)
@@ -90,11 +128,12 @@ clean:
 
 help:
 	@echo 'Targets:'
-	@echo '  all        build both test programs (default)'
+	@echo '  all        build the test programs (default)'
 	@echo '  data       generate the PNG and GIF corpora from PNM sources'
-	@echo '  test       build and run both test suites'
+	@echo '  test       build and run the test suites'
 	@echo '  leakcheck  run the suites built with FPC heaptrc leak detection'
 	@echo '  memcheck   run the suites under valgrind'
-	@echo '  fuzz       mutation-fuzz both decoders (FUZZSEED, FUZZITER)'
+	@echo '  rtcheck    run the suites with FPC range/overflow/stack checks'
+	@echo '  fuzz       mutation-fuzz the parsers (FUZZSEED, FUZZITER)'
 	@echo '  fuzz-valgrind  fuzz under valgrind for memory errors and leaks'
 	@echo '  clean      remove build output and generated corpora'

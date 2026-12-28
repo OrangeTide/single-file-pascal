@@ -9,9 +9,16 @@ The whole loader is the unit `ppng.pas`. Add it to your `uses` clause and call
 one function. Decoded pixels come back as a flat byte buffer you can hand
 straight to OpenGL, a blitter, or a texture upload.
 
-A companion unit `pgif.pas` loads GIF images and animations with the same shape
-of API. It is a separate file with no dependency on `ppng`, so take one unit or
-both. See [GIF loading with pgif](#gif-loading-with-pgif) below.
+The repository has grown into a small collection of independent single-file
+Pascal units, in the spirit of the single-file C header libraries. Each one
+stands alone with no dependency on the others, so you can copy in just the one
+you need:
+
+- `ppng.pas`, the PNG loader described below.
+- `pgif.pas`, a GIF image and animation loader with the same shape of API. See
+  [GIF loading with pgif](#gif-loading-with-pgif).
+- `pconfig.pas`, a reader for git's config file format. See
+  [Configuration with pconfig](#configuration-with-pconfig).
 
 ## Status
 
@@ -336,6 +343,126 @@ flip and premultiply switches are per thread, off by default, and apply to the
 first-frame and animation loaders alike. `PgifFailureReason` returns the last
 failure message for the calling thread.
 
+## Configuration with pconfig
+
+`pconfig.pas` reads git's config file format. It is not INI and not TOML: a file
+is a list of `[section]` or `[section "subsection"]` headers, each followed by
+`key = value` lines. A key may repeat to give a multi-valued key. Section and
+key names compare case-insensitively; a subsection compares exactly, as in git.
+Sections and keys keep their file order, so a caller that lists the subsections
+or keys of a section reads them in the order written.
+
+A line whose first non-blank character is `#` or `;` is a comment. Later on a
+line a `#` or `;` begins a comment only when whitespace precedes it, so a value
+that is itself a marked token, such as a `#rrggbb` colour, survives whole. A
+double-quoted span keeps its spaces and its `#` or `;` literally, with `\"`,
+`\\`, `\n`, and `\t` escapes; the quotes themselves drop out.
+
+```pascal
+uses pconfig;
+
+type
+  TConfig = class
+    function Load(const path: String): Boolean;
+    function LoadFromString(const text: String): Boolean;
+    function LoadFirst(const paths: array of String): Boolean;
+    function LoadApp(const app: String; const name: String = 'config'): Boolean;
+
+    function Get(const section, subsection, key, default: String): String;
+    function GetInt(const section, subsection, key: String; default: LongInt): LongInt;
+    function GetInt2(const section, subsection, key: String; var a, b: LongInt): Boolean;
+    function GetFallback(const section, subsection, key, default: String): String;
+    function GetPath(const section, subsection, key, default: String): String;
+    function GetValues(const section, subsection, key: String): TStrArr;
+    function Subsections(const section: String): TStrArr;
+    function Keys(const section, subsection: String): TStrArr;
+
+    property Loaded: Boolean read FLoaded;
+  end;
+
+function PconfigExpandPath(const p: String): String;
+function PconfigAppName(const explicit: String = ''): String;
+function PconfigUserDir(const app: String): String;
+function PconfigUserFile(const app: String; const name: String = 'config'): String;
+function PconfigSystemDir(const app: String): String;
+function PconfigBundledDir: String;
+function PconfigReadPaths(const app: String; const name: String = 'config'): TStrArr;
+```
+
+Create a `TConfig`, load a source, then query it. `Load` reads a file;
+`LoadFromString` parses text already in memory. Every lookup takes a default and
+returns it when the source, the section, or the key is absent, so a missing file
+is not an error: `Load` returns `False`, `Loaded` stays `False`, and each lookup
+falls back to its default. An empty subsection names the bare `[section]`.
+
+- `Get` returns the first value of a key. `GetValues` returns every value of a
+  repeated key, in file order.
+- `GetInt` reads the first value as a whole number, falling back to the default
+  when it is absent or not an integer. `GetInt2` reads a `"a b"` pair into two
+  integers and returns `False`, leaving the arguments untouched, when the key is
+  absent or malformed.
+- `GetFallback` tries `[section "subsection"]` first, then the bare `[section]`,
+  then the default. `GetPath` is `Get` with a leading `~` and any `$VAR`
+  expanded, the same expansion `PconfigExpandPath` performs on a bare string.
+- `Subsections` lists the distinct subsections under a section, and `Keys` lists
+  the distinct keys under a section and subsection, both in file order. `Keys`
+  lets a caller read back a section whose key names are themselves data.
+
+### Standard locations
+
+A config file can live in more than one place: the user's own writable copy, a
+system-wide copy, and a read-only default shipped with the program. `LoadApp` is
+the simple policy over all three.
+
+```pascal
+cfg.LoadApp('myprog');   { or cfg.LoadApp(PconfigAppName) }
+```
+
+`LoadApp(app)` reads the first file that exists, in priority order: the per-user
+file, then the system-wide file, then the bundled default. So a user's own file
+overrides a packaged default, and a program that ships a default still works with
+no user file. It returns `False` only when none is present, which is not an
+error. `PconfigAppName` derives `app` from the executable when you do not name it
+explicitly.
+
+Underneath, each location is a portable primitive, so an app writer can take
+exactly the path they want:
+
+- `PconfigUserDir` and `PconfigUserFile` give the writable per-user location,
+  following each platform's convention: `%APPDATA%\<app>` on Windows,
+  `~/Library/Application Support/<app>` on macOS, and `$XDG_CONFIG_HOME/<app>`
+  (or `~/.config/<app>`) elsewhere. This is the path to write when saving a
+  user's settings.
+- `PconfigSystemDir` gives the system-wide, read-only directory:
+  `%PROGRAMDATA%\<app>` on Windows, `/Library/Application Support/<app>` on
+  macOS, and the first of `$XDG_CONFIG_DIRS` (or `/etc/xdg`) with `/<app>`
+  elsewhere.
+- `PconfigBundledDir` gives the directory of defaults shipped with the program.
+  On macOS, when the program runs from an `.app` bundle, this is its
+  `Contents/Resources`; otherwise it is the directory holding the executable.
+- `PconfigReadPaths` returns those three as the ordered list of files `LoadApp`
+  tries, so you can inspect or reorder them. `LoadFirst` loads the first existing
+  file from any list you hand it, for a policy of your own.
+
+```pascal
+var
+  cfg: TConfig;
+  width: LongInt;
+begin
+  cfg := TConfig.Create;
+  try
+    if not cfg.Load('settings.ini') then
+      WriteLn('using defaults');     { not fatal }
+    width := cfg.GetInt('window', '', 'width', 800);
+    { [window] width = ... , or 800 when absent }
+  finally
+    cfg.Free;
+  end;
+end;
+```
+
+Free the `TConfig` when done; it owns nothing else the caller must release.
+
 ## Vendoring
 
 The loader is one file with no dependency beyond the Free Pascal RTL (it uses
@@ -354,24 +481,27 @@ same way whatever mode your program uses. It was developed and tested against
 FPC 3.2.2 and expects a 32-bit or 64-bit target. There is nothing to configure
 and no build step for the loader itself: the file you copy is the whole library.
 
-`pgif.pas` vendors the same way and has the same single dependency on
-`SysUtils`. The two units are independent, so copy whichever you need.
+`pgif.pas` and `pconfig.pas` vendor the same way. `pgif` uses only `SysUtils`,
+as `ppng` does; `pconfig` uses `SysUtils` and `Classes`, both standard in the
+Free Pascal RTL. The units are independent, so copy whichever you need.
 
-Because machine-written code carries no copyright, you may vendor either unit
-with or without its header comment and under whatever terms suit your project.
-The SPDX line in the file records that it is free of restrictions.
+Because machine-written code carries no copyright, you may vendor any of these
+units with or without its header comment and under whatever terms suit your
+project. The SPDX line in each file records that it is free of restrictions.
 
 ## Building and testing
 
-Neither loader needs a build. The `Makefile` builds and runs the test suites for
-both. Each suite decodes a generated corpus and checks the result against
-committed PNM ground truth.
+None of the units needs a build. The `Makefile` builds and runs the test
+suites. The loader suites decode a generated corpus and check the result against
+committed PNM ground truth; the config suite parses text in memory and a
+temporary file, so it needs no corpus.
 
 ```
-make test           # generate the corpora, build, and run both suites
+make test           # generate the corpora, build, and run the suites
 make leakcheck      # run the suites with FPC heaptrc leak detection
 make memcheck       # run the suites under valgrind
-make fuzz           # mutation-fuzz both decoders (FUZZSEED, FUZZITER)
+make rtcheck        # run the suites with FPC range/overflow/stack checks
+make fuzz           # mutation-fuzz the parsers (FUZZSEED, FUZZITER)
 make fuzz-valgrind  # fuzz under valgrind for memory errors and leaks
 make data           # (re)generate the PNG and GIF corpora only
 make clean          # remove build output and generated corpora
@@ -391,17 +521,30 @@ corrupt data). The GIF corpus covers colour and greyscale images, interlaced and
 non-interlaced layout, a transparent colour, a multi-frame animation with a known
 delay and loop count, and both the GIF87a and GIF89a signatures. The GIF suite
 also builds a few images in memory to check frame compositing, transparency, and
-each disposal method against a known result.
+each disposal method against a known result. The config suite checks the parsing
+rules directly: sections and subsections, multi-valued keys, the quoting and
+inline-comment handling, integer and pair lookups, section fallback, BOM
+stripping, a malformed header, and path expansion.
 
-Both decoders are mutation-fuzzed. `make fuzz` takes a corpus as seeds, mutates
-copies, and feeds them to the loader, checking that no input causes a crash, a
-hang, or a leak. For PNG one mutation strategy corrupts a chunk's data and
-repairs its CRC, so the malformed bytes reach inflate, defiltering, and pixel
-extraction rather than being rejected at the CRC check; GIF has no such
-checksum, so plain byte mutations reach the LZW and compositing stages directly.
-Runs are deterministic (`FUZZSEED`, `FUZZITER`), so a failure reproduces exactly.
-`make fuzz-valgrind` runs the same under valgrind to catch invalid memory access
-that does not crash on its own.
+All three parsers are mutation-fuzzed. `make fuzz` mutates copies of seed input
+and feeds them to the loader, checking that no input causes a crash, a hang, or
+a leak. For PNG one mutation strategy corrupts a chunk's data and repairs its
+CRC, so the malformed bytes reach inflate, defiltering, and pixel extraction
+rather than being rejected at the CRC check; GIF has no such checksum, so plain
+byte mutations reach the LZW and compositing stages directly; the config fuzzer
+seeds from a set of representative files, mutates them, parses each, and runs a
+battery of lookups over the result. Runs are deterministic (`FUZZSEED`,
+`FUZZITER`), so a failure reproduces exactly. `make fuzz-valgrind` runs the same
+under valgrind to catch invalid memory access that does not crash on its own.
+
+Three checked builds back the plain test run. `make leakcheck` builds with the
+FPC heap-trace unit and fails on any unfreed block. `make memcheck` runs the
+suites under valgrind for invalid reads and writes, uninitialized values, and
+leaks. `make rtcheck` builds with FPC's range, overflow, stack, and object-range
+checks and its assertions, the nearest FPC has to a UndefinedBehaviorSanitizer
+pass. ASan and UBSan proper instrument C and C++ through gcc or clang, so they do
+not apply to FPC-generated code; valgrind covers the memory-error side that ASan
+would.
 
 All multi-byte values the decoders read (chunk lengths and CRCs, zlib fields,
 16-bit samples, `tRNS` keys, and the GIF screen and frame fields) are assembled
