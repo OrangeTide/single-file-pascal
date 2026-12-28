@@ -1,6 +1,7 @@
 { SPDX-License-Identifier: Unlicense OR CC0-1.0
   Copyright 2026 Jon Mayo
-  Created: December 27, 2026 }
+  Created: December 27, 2026
+  Updated: December 28, 2026 }
 unit pgif;
 {** Single file GIF loader, a companion to ppng, inspired by stb_image.h.
   Decodes the GIF87a and GIF89a formats: the global and local colour tables,
@@ -92,7 +93,7 @@ function PgifFailureReason: String;
 
 implementation
 
-uses SysUtils;
+uses SysUtils, plzw;
 
 { ---- Constants ---- }
 
@@ -253,108 +254,15 @@ end;
 { ---- LZW decoding ---- }
 
 { Decode one GIF image's LZW stream (data .. data+len) into the index buffer
-  indices, which holds exactly indexCount entries. Codes past indexCount are
-  consumed and dropped; a short stream leaves the tail of indices untouched. }
+  indices, which holds exactly indexCount entries. The shared plzw codec does
+  the work with the GIF convention; its tolerance matches what GIF needs, so
+  codes past indexCount are consumed and dropped and a short stream leaves the
+  tail of indices untouched. A corrupt stream raises through Die. }
 procedure LzwDecode(data: PByte; len, minCodeSize: LongInt;
   indices: PByte; indexCount: LongInt);
-var
-  prefix: array[0..4095] of LongInt;
-  suffix: array[0..4095] of LongInt;
-  stack: array[0..4095] of LongInt;
-  clearCode, endCode, codeSize, next, code, prevCode, first, sp, written, curr: LongInt;
-  bitPos, bitbuf, bitcnt, i: LongInt;
-
-  function GetCode: LongInt;
-  begin
-    while bitcnt < codeSize do begin
-      if bitPos >= len then begin GetCode := -1; exit; end;
-      bitbuf := bitbuf or (data[bitPos] shl bitcnt);
-      Inc(bitPos);
-      Inc(bitcnt, 8);
-    end;
-    GetCode := bitbuf and ((1 shl codeSize) - 1);
-    bitbuf := bitbuf shr codeSize;
-    Dec(bitcnt, codeSize);
-  end;
-
 begin
-  if (minCodeSize < 2) or (minCodeSize > 11) then Die('gif: bad LZW code size');
-  clearCode := 1 shl minCodeSize;
-  endCode := clearCode + 1;
-  for i := 0 to clearCode - 1 do begin
-    prefix[i] := -1;
-    suffix[i] := i;
-  end;
-
-  bitPos := 0;
-  bitbuf := 0;
-  bitcnt := 0;
-  codeSize := minCodeSize + 1;
-  next := endCode + 1;
-  prevCode := -1;
-  first := 0;
-  written := 0;
-
-  while True do begin
-    code := GetCode;
-    if (code < 0) or (code = endCode) then break;
-    if code = clearCode then begin
-      codeSize := minCodeSize + 1;
-      next := endCode + 1;
-      prevCode := -1;
-      continue;
-    end;
-
-    if prevCode = -1 then begin
-      { First code after a clear must be a root. }
-      if code >= clearCode then Die('gif: corrupt LZW stream');
-      if written < indexCount then begin
-        indices[written] := Byte(code);
-        Inc(written);
-      end;
-      first := code;
-      prevCode := code;
-      continue;
-    end;
-
-    if code > next then Die('gif: LZW code out of range');
-
-    { Expand the string for code onto the stack (reversed). For the special
-      case code = next, the string is prevCode's string plus its own first
-      byte, so push that byte first and then expand prevCode. }
-    sp := 0;
-    if code = next then begin
-      stack[sp] := first;
-      Inc(sp);
-      curr := prevCode;
-    end else
-      curr := code;
-    while curr >= clearCode do begin
-      stack[sp] := suffix[curr];
-      Inc(sp);
-      curr := prefix[curr];
-    end;
-    stack[sp] := suffix[curr];
-    Inc(sp);
-    first := curr;
-
-    while sp > 0 do begin
-      Dec(sp);
-      if written < indexCount then begin
-        indices[written] := Byte(stack[sp]);
-        Inc(written);
-      end;
-    end;
-
-    { Add prevString + firstByte(current) as the next table entry. }
-    if next < 4096 then begin
-      prefix[next] := prevCode;
-      suffix[next] := first;
-      Inc(next);
-      if (next = (1 shl codeSize)) and (codeSize < 12) then Inc(codeSize);
-    end;
-    prevCode := code;
-  end;
+  if not PlzwDecode(LzwGifConfig(minCodeSize), data, len, indices, indexCount) then
+    Die(PlzwFailureReason);
 end;
 
 { ---- Frame output buffer ---- }

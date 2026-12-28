@@ -867,6 +867,7 @@ in each unit's header.
 
 ### pgif
 
+- **2026-12-28** Decode the LZW image data through the shared `plzw` codec.
 - **2026-12-27** First version: a GIF87a and GIF89a loader with global and local
   colour tables, LZW image data, interlacing, graphic-control transparency and
   frame disposal, and the NETSCAPE loop count. Reports the native channel count.
