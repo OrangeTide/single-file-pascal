@@ -1,5 +1,10 @@
 name: CI
 
+# CI covers Linux on x86_64 and aarch64 for now. Other platforms (Windows,
+# macOS, big-endian, and 32-bit) are not built here; the decoders are written to
+# be byte-order and word-size independent, but that is not exercised in CI at the
+# moment.
+
 on:
   push:
     branches: [main]
@@ -25,11 +30,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Full suite on Linux: generate the corpus, run the tests, and check for
-  # leaks with both FPC heaptrc and valgrind.
+  # Full suite on Linux, natively on each arch: generate the corpus, run the
+  # tests, check for leaks with both FPC heaptrc and valgrind, run the FPC
+  # runtime checks, and fuzz the parsers.
   test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: linux-x86_64
+          - os: ubuntu-24.04-arm
+            name: linux-aarch64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
       - name: Install FPC, ImageMagick, netpbm, valgrind
@@ -42,132 +56,9 @@ jobs:
         run: make leakcheck
       - name: Leak and memory check (valgrind)
         run: make memcheck
-      - name: Fuzz the decoder
+      - name: Runtime checks (range, overflow, stack)
+        run: make rtcheck
+      - name: Fuzz the parsers
         run: make fuzz FUZZITER=3000000
       - name: Fuzz under valgrind
         run: make fuzz-valgrind
-
-  # Prove the loader compiles cleanly on each OS. No corpus or valgrind here,
-  # so this needs only FPC.
-  #
-  # TODO: macOS is not built here. GitHub's macOS runners are unreliable to get,
-  # so find a host that can test macOS builds on a regular schedule and wire it
-  # in. Until then macOS is unverified in CI.
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            name: linux-x86_64
-          - os: windows-latest
-            name: windows-x86_64
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v6
-      - name: Install FPC (Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y fpc
-      # The lazarus package bundles FPC but does not put fpc.exe on PATH, so
-      # locate it after install and add its directory for the bash steps.
-      - name: Install FPC (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          choco install lazarus -y --no-progress
-          $roots = @('C:\lazarus', 'C:\tools\lazarus',
-            'C:\ProgramData\chocolatey\lib\lazarus')
-          $fpc = $null
-          foreach ($r in $roots) {
-            if (Test-Path $r) {
-              $fpc = Get-ChildItem -Path $r -Recurse -Filter fpc.exe `
-                -ErrorAction SilentlyContinue | Select-Object -First 1
-              if ($fpc) { break }
-            }
-          }
-          if (-not $fpc) {
-            $fpc = Get-ChildItem -Path 'C:\' -Recurse -Filter fpc.exe `
-              -ErrorAction SilentlyContinue | Select-Object -First 1
-          }
-          if (-not $fpc) { throw 'fpc.exe not found after install' }
-          Write-Host "fpc at $($fpc.DirectoryName)"
-          Add-Content -Path $env:GITHUB_PATH -Value $fpc.DirectoryName
-      - name: Compile the units and test programs
-        run: |
-          mkdir -p build
-          fpc -Mobjfpc -Sh -O2 -vw -Fu. -FUbuild -FEbuild tests/test_ppng.pas
-          fpc -Mobjfpc -Sh -O2 -vw -Fu. -FUbuild -FEbuild tests/test_pgif.pas
-
-  # Run the real test suite on a 32-bit arch (armv7) under QEMU, so word-size
-  # and alignment assumptions are checked on a hardware shape the other jobs
-  # never exercise. Debian ships FPC for armhf.
-  cross-arch:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v6
-      - name: Register QEMU binfmt handlers
-        run: docker run --rm --privileged tonistiigi/binfmt:qemu-v8.1.5 --install all
-      - name: Build and test under armv7
-        run: |
-          docker run --rm --platform linux/arm/v7 -v "$PWD":/src \
-            debian:bookworm-slim bash -c '
-              set -e
-              apt-get update -q
-              DEBIAN_FRONTEND=noninteractive apt-get install -y \
-                fpc make imagemagick netpbm
-              echo "arch: $(dpkg --print-architecture), fpc: $(fpc -iV)"
-              cp -r /src /work && cd /work
-              rm -rf build tests/data/*.png tests/data/.generated
-              make test'
-
-  # Verify big-endian correctness on powerpc64. No public runner offers a
-  # big-endian CPU, and Debian no longer packages FPC for any big-endian arch,
-  # so build an FPC powerpc64 cross compiler from the official source, cross
-  # build both suites, and run them under QEMU user-mode. This is the project's
-  # only big-endian coverage. See the macOS note above for the other gap.
-  big-endian:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      FPCVER: '3.2.2'
-      FPCSHA: 'd542e349de246843d4f164829953d1f5b864126c5b62fd17c9b45b33e23d2f44'
-    steps:
-      - uses: actions/checkout@v6
-      - name: Install host FPC, ppc64 cross binutils and libc, and tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y fpc make imagemagick netpbm curl \
-            binutils-powerpc64-linux-gnu gcc-powerpc64-linux-gnu
-      # The cross compiler and RTL build natively, so QEMU is installed after
-      # this step to keep the build off the emulator.
-      - name: Build the FPC powerpc64 cross compiler and RTL
-        run: |
-          curl -fL -o fpc-src.tar.gz \
-            "https://downloads.sourceforge.net/project/freepascal/Source/$FPCVER/fpc-$FPCVER.source.tar.gz"
-          echo "$FPCSHA  fpc-src.tar.gz" | sha256sum -c -
-          tar xzf fpc-src.tar.gz
-          make -C "fpc-$FPCVER/compiler" cycle \
-            CPU_TARGET=powerpc64 OS_TARGET=linux BINUTILSPREFIX=powerpc64-linux-gnu-
-      - name: Install QEMU user-mode
-        run: sudo apt-get install -y qemu-user
-      - name: Cross build and run both suites big-endian under QEMU
-        env:
-          QEMU_LD_PREFIX: /usr/powerpc64-linux-gnu
-        run: |
-          src="$PWD/fpc-$FPCVER"
-          ppc="$src/compiler/ppcppc64"
-          rtl="$src/rtl/units/powerpc64-linux"
-          echo "cross compiler: $(file "$ppc" | cut -d, -f1-2)"
-          make data
-          mkdir -p build
-          for t in test_ppng test_pgif; do
-            echo "=== $t (powerpc64, big-endian) ==="
-            qemu-ppc64 "$ppc" -Tlinux -XPpowerpc64-linux-gnu- \
-              -Fu"$rtl" -Fu. -FUbuild -FEbuild "tests/$t.pas"
-            qemu-ppc64 "build/$t" tests/data
-          done

@@ -547,10 +547,10 @@ would.
 All multi-byte values the decoders read (chunk lengths and CRCs, zlib fields,
 16-bit samples, `tRNS` keys, and the GIF screen and frame fields) are assembled
 from individual bytes rather than reinterpreted from memory, so decoding does not
-depend on the host byte order, and sizes use fixed-width integers. To confirm
-this holds in practice, CI runs the full test suite on a big-endian 64-bit target
-(s390x) and a 32-bit target (armv7) under QEMU, in addition to the native x86_64
-run.
+depend on the host byte order, and sizes use fixed-width integers. CI runs the
+full test suite on x86_64 and aarch64 Linux. Both are little-endian, so for now
+the big-endian path rests on this construction rather than a CI run against a
+big-endian target.
 
 ## License
 
