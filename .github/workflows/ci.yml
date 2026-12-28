@@ -105,6 +105,10 @@ jobs:
   # Run the real test suite on a big-endian 64-bit arch (s390x) and a 32-bit
   # arch (armv7) under QEMU, so byte-order and word-size assumptions are checked
   # on hardware shapes the other jobs never exercise. Debian ships FPC for both.
+  #
+  # The image is pinned by digest because the current debian:bookworm-slim index
+  # no longer carries an s390x manifest. This digest is the bookworm-20260713
+  # slim snapshot, the last one that still includes both s390x and arm/v7.
   cross-arch:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -123,7 +127,7 @@ jobs:
       - name: Build and test under ${{ matrix.arch }}
         run: |
           docker run --rm --platform ${{ matrix.platform }} -v "$PWD":/src \
-            debian:bookworm-slim bash -c '
+            debian@sha256:7b140f374b289a7c2befc338f42ebe6441b7ea838a042bbd5acbfca6ec875818 bash -c '
               set -e
               apt-get update -q
               DEBIAN_FRONTEND=noninteractive apt-get install -y \
