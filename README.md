@@ -957,8 +957,8 @@ in each unit's header.
 
 ### pconfig
 
-- **2026-12-28** Add `GetBool` and `SetBool` for git-style boolean values, and
-  parse a bare valueless key as the boolean true.
+- **2026-12-28** Add `GetBool`, `SetBool`, and `SetFlag` for git-style boolean
+  values, and parse a bare valueless key as the boolean true.
 - **2026-12-28** Add a gitconfig-style writer and create the target directory on
   save.
 - **2026-12-27** First version: a reader for git's config file format.

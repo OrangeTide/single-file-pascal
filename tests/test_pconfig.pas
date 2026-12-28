@@ -561,6 +561,19 @@ begin
     Eq('setbool false writes false', cfg.Get('s', '', 'off', 'x'), 'false');
     Ok('setbool round-trips true', cfg.GetBool('s', '', 'on', False));
     Ok('setbool round-trips false', not cfg.GetBool('s', '', 'off', True));
+
+    { SetFlag writes a valueless key: it reads back true, serializes as a bare
+      name, and replaces a prior valued line for the same key. }
+    cfg.SetFlag('s', '', 'flag');
+    Ok('setflag reads true', cfg.GetBool('s', '', 'flag', False));
+    text := cfg.SaveToString;
+    Ok('setflag saved bare', Pos(#9'flag'#10, text) > 0);
+    Ok('setflag has no equals', Pos('flag =', text) = 0);
+
+    cfg.SetValue('s', '', 'conv', 'x');       { a valued key ... }
+    cfg.SetFlag('s', '', 'conv');             { ... becomes valueless }
+    Eq('setflag clears old value', cfg.Get('s', '', 'conv', 'def'), '');
+    Ok('setflag over value reads true', cfg.GetBool('s', '', 'conv', False));
   finally
     cfg.Free;
   end;

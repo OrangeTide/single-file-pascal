@@ -104,6 +104,10 @@ type
     procedure SetInt(const section, subsection, key: String; value: LongInt);
     {** Like SetValue, with the value written as the boolean true or false. }
     procedure SetBool(const section, subsection, key: String; value: Boolean);
+    {** Set a valueless key: a bare name written with no = value, which GetBool
+      reads back as the boolean true, as in git. Replaces the first existing line
+      for the key, or appends one when none exists. }
+    procedure SetFlag(const section, subsection, key: String);
     {** Append a value for a key without disturbing any existing line, so a key
       can carry several values (read back with GetValues). }
     procedure AddValue(const section, subsection, key, value: String);
@@ -732,6 +736,26 @@ begin
     SetValue(section, subsection, key, 'true')
   else
     SetValue(section, subsection, key, 'false');
+end;
+
+procedure TConfig.SetFlag(const section, subsection, key: String);
+var
+  i, n: LongInt;
+begin
+  i := FindLine(section, subsection, key);
+  if i >= 0 then begin
+    FLines[i].Val := '';
+    FLines[i].HasValue := False;
+  end else begin
+    n := Length(FLines);
+    SetLength(FLines, n + 1);
+    FLines[n].Sec := section;
+    FLines[n].Sub := subsection;
+    FLines[n].Key := key;
+    FLines[n].Val := '';
+    FLines[n].HasValue := False;
+    FLoaded := True;
+  end;
 end;
 
 procedure TConfig.DeleteKey(const section, subsection, key: String);
