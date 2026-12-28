@@ -1,24 +1,22 @@
-# ppng
+# single-file-pascal
 
-A single file PNG loader for Free Pascal, with an interface inspired by
-[`stb_image.h`](https://github.com/nothings/stb). It exists for the same reason:
-to let a game, demo, or tool add PNG support by dropping one source file into the
+A small collection of independent single-file units for Free Pascal, in the
+spirit of the [single-file C header libraries](https://github.com/nothings/stb).
+Each unit is one source file and stands alone with no dependency on the others,
+so you add a feature to a game, demo, or tool by dropping one file into the
 build, with no external library to link.
 
-The whole loader is the unit `ppng.pas`. Add it to your `uses` clause and call
-one function. Decoded pixels come back as a flat byte buffer you can hand
-straight to OpenGL, a blitter, or a texture upload.
-
-The repository has grown into a small collection of independent single-file
-Pascal units, in the spirit of the single-file C header libraries. Each one
-stands alone with no dependency on the others, so you can copy in just the one
-you need:
-
-- `ppng.pas`, the PNG loader described below.
+- `ppng.pas`, a PNG image loader, described below.
 - `pgif.pas`, a GIF image and animation loader with the same shape of API. See
   [GIF loading with pgif](#gif-loading-with-pgif).
 - `pconfig.pas`, a reader for git's config file format. See
   [Configuration with pconfig](#configuration-with-pconfig).
+
+The two loaders take their interface from
+[`stb_image.h`](https://github.com/nothings/stb): add the unit to your `uses`
+clause and call one function. Decoded pixels come back as a flat byte buffer you
+can hand straight to OpenGL, a blitter, or a texture upload. They expose no
+classes and no exceptions.
 
 ## Status
 
