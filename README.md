@@ -9,8 +9,8 @@ so you add a feature to a game, demo, or tool by dropping one file into the
 build, with no external library to link.
 
 - `ppng.pas`, a PNG image loader, described below.
-- `pgif.pas`, a GIF image and animation loader with the same shape of API. See
-  [GIF loading with pgif](#gif-loading-with-pgif).
+- `pgif.pas`, a GIF image and animation loader and writer with the same shape of
+  API. See [GIF loading with pgif](#gif-loading-with-pgif).
 - `plzw.pas`, a variable-width LZW encoder and decoder of the kind GIF and TIFF
   use. `pgif` decodes its image data with it. See [LZW with plzw](#lzw-with-plzw).
 - `pconfig.pas`, a reader for git's config file format. See
