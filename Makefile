@@ -28,8 +28,9 @@ CFUZZBIN := $(BUILD)/fuzz_pconfig
 # FPC runtime checks: range, overflow, stack, object range, and assertions. The
 # nearest FPC equivalent of a UBSan pass. ASan and UBSan proper instrument C and
 # C++ through gcc or clang and do not apply to FPC-generated code; the memcheck
-# target covers the memory-error side with valgrind.
-RTFLAGS  := -Cr -Co -Ct -CR -Sa
+# target covers the memory-error side with valgrind. -gl adds line-number info so
+# a failed check prints a backtrace.
+RTFLAGS  := -gl -Cr -Co -Ct -CR -Sa
 
 FUZZSEED ?= 1
 FUZZITER ?= 500000

@@ -537,6 +537,43 @@ begin
   EmitLzw(indices, 2);
 end;
 
+{ The packed size field for a colour table of n entries: f with 2^(f+1) = n. }
+function SizeField(n: LongInt): LongInt;
+begin
+  SizeField := 0;
+  while (2 shl SizeField) < n do Inc(SizeField);
+end;
+
+{ An image with a local colour table (lct holds n*3 RGB bytes). }
+procedure EmitImageLct(left, top, w, h: LongInt; const lct: array of Byte;
+  const indices: array of LongInt);
+var
+  i: LongInt;
+begin
+  Emit($2C);
+  EmitU16(left); EmitU16(top); EmitU16(w); EmitU16(h);
+  Emit(Byte($80 or SizeField(Length(lct) div 3)));   { local table present }
+  for i := 0 to High(lct) do Emit(lct[i]);
+  EmitLzw(indices, 2);
+end;
+
+{ Begin a GIF89a with a 2x2 screen and a four-colour global table (red, green,
+  blue, white). The caller adds frames and the trailer. }
+procedure StartGif2x2;
+begin
+  SetLength(gif, 64);
+  gifLen := 0;
+  Emit(Ord('G')); Emit(Ord('I')); Emit(Ord('F'));
+  Emit(Ord('8')); Emit(Ord('9')); Emit(Ord('a'));
+  EmitU16(2); EmitU16(2);
+  Emit($81);               { GCT present, size 2^(1+1)=4 }
+  Emit(0); Emit(0);
+  Emit(255); Emit(0); Emit(0);
+  Emit(0); Emit(255); Emit(0);
+  Emit(0); Emit(0); Emit(255);
+  Emit(255); Emit(255); Emit(255);
+end;
+
 { Graphic control extension for the next image. }
 procedure EmitGce(disposal: LongInt; transparent: Boolean; transIndex, delay: LongInt);
 var
@@ -664,6 +701,79 @@ begin
   end;
 end;
 
+{ Disposal 3 (restore to previous): after a frame drawn with disposal 3 is
+  shown, the canvas rolls back to its state before that frame, so the next frame
+  composites over the earlier image, not the disposed one. }
+procedure CheckDisposePrev;
+const
+  want: array[0..2, 0..3, 0..2] of Byte = (
+    ((255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 255)),
+    ((255, 255, 255), (0, 255, 0), (0, 0, 255), (255, 255, 255)),
+    ((255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 0, 0)));
+var
+  anim: PPgifAnimation;
+  f, p, c: LongInt;
+  frame: PByte;
+  ok: Boolean;
+begin
+  StartGif2x2;
+  EmitGce(1, False, 0, 0); EmitImage(0, 0, 2, 2, [0, 1, 2, 3]);  { R,G,B,W }
+  EmitGce(3, False, 0, 0); EmitImage(0, 0, 1, 1, [3]);           { white over (0,0) }
+  EmitGce(1, False, 0, 0); EmitImage(1, 1, 1, 1, [0]);           { red over (1,1) }
+  Emit($3B);
+  anim := PgifLoadAnimationFromMemory(@gif[0], gifLen, 3);
+  if anim = nil then begin Fail('dispose-previous', PgifFailureReason); exit; end;
+  try
+    if (anim^.frameCount <> 3) or (anim^.channels <> 3) then begin
+      Fail('dispose-previous',
+        Format('frames=%d ch=%d', [anim^.frameCount, anim^.channels]));
+      exit;
+    end;
+    ok := True;
+    for f := 0 to 2 do begin
+      frame := anim^.pixels + f * 2 * 2 * 3;
+      for p := 0 to 3 do
+        for c := 0 to 2 do
+          if frame[p * 3 + c] <> want[f, p, c] then ok := False;
+    end;
+    if ok then Pass('dispose-previous')
+    else Fail('dispose-previous', 'restore-to-previous frame is wrong');
+  finally
+    PgifFreeAnimation(anim);
+  end;
+end;
+
+{ A frame with a local colour table must draw from the LCT, not the GCT. The
+  global table maps index 0 to red; the local table maps it to green. }
+procedure CheckLocalTable;
+var
+  pix: PByte;
+  w, h, n: LongInt;
+begin
+  SetLength(gif, 64);
+  gifLen := 0;
+  Emit(Ord('G')); Emit(Ord('I')); Emit(Ord('F'));
+  Emit(Ord('8')); Emit(Ord('9')); Emit(Ord('a'));
+  EmitU16(1); EmitU16(1);
+  Emit(Byte($80 or SizeField(2)));   { GCT present, two colours }
+  Emit(0); Emit(0);
+  Emit(255); Emit(0); Emit(0);       { GCT 0 = red }
+  Emit(255); Emit(255); Emit(255);   { GCT 1 = white }
+  EmitImageLct(0, 0, 1, 1, [0, 255, 0, 0, 0, 255], [0]);  { LCT 0 = green }
+  Emit($3B);
+  pix := PgifLoadFromMemory(@gif[0], gifLen, w, h, n, 3);
+  if pix = nil then begin Fail('local color table', PgifFailureReason); exit; end;
+  try
+    if (w = 1) and (h = 1) and (pix[0] = 0) and (pix[1] = 255) and (pix[2] = 0) then
+      Pass('local color table')
+    else
+      Fail('local color table',
+        Format('got %d,%d,%d, want 0,255,0', [pix[0], pix[1], pix[2]]));
+  finally
+    PgifFree(pix);
+  end;
+end;
+
 { ---- Main ---- }
 
 begin
@@ -687,6 +797,8 @@ begin
   CheckLimits;
   CheckErrors;
   CheckComposite;
+  CheckDisposePrev;
+  CheckLocalTable;
 
   WriteLn;
   WriteLn(Format('%d passed, %d failed', [passCount, failCount]));
