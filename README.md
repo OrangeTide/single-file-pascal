@@ -15,6 +15,8 @@ build, with no external library to link.
   [Configuration with pconfig](#configuration-with-pconfig).
 - `pdata.pas`, a locator for an app's read-only asset directory. See
   [Asset files with pdata](#asset-files-with-pdata).
+- `phash.pas`, SHA-256 and MD5 with buffer and file helpers. See
+  [Hashing with phash](#hashing-with-phash).
 
 The two loaders take their interface from
 [`stb_image.h`](https://github.com/nothings/stb): add the unit to your `uses`
@@ -524,6 +526,57 @@ directory. `PdataReadFile` reads a whole asset into a byte array, returning
 `False` with an empty array when the file cannot be opened. `PdataReset` forgets
 the cached root and any forced root, so the next lookup searches again.
 
+## Hashing with phash
+
+`phash.pas` computes SHA-256 and MD5. It is self-contained, so a project needs
+no external crypto library. The common use is to verify a downloaded asset or
+binary against a published checksum, or to fingerprint content for change
+detection. These are not for any security purpose.
+
+```pascal
+uses phash;
+
+type
+  TSha256Digest = array[0..31] of Byte;
+  TMd5Digest = array[0..15] of Byte;
+
+  TSha256 = class
+    procedure Init;
+    procedure Update(const data; len: LongInt);
+    procedure Final(out digest: TSha256Digest);
+  end;
+  { TMd5 has the same shape. }
+
+function PhashSha256Buf(const data; len: LongInt): String;
+function PhashSha256File(const path: String): String;
+function PhashSha256Hex(const digest: TSha256Digest): String;
+
+function PhashMd5Buf(const data; len: LongInt): String;
+function PhashMd5File(const path: String): String;
+function PhashMd5Hex(const digest: TMd5Digest): String;
+
+function PhashFile(const algo, path: String): String;
+```
+
+The free functions return a lowercase hex string. `PhashSha256Buf` hashes a
+memory buffer in one call; `PhashSha256File` streams a whole file in chunks and
+returns `''` when the file cannot be read, so no call raises. `PhashFile` picks
+the algorithm by name, `'sha256'` or `'md5'` (case-insensitive), and returns
+`''` for an unknown name or an unreadable file.
+
+```pascal
+if PhashSha256File('game.pak') = expectedSha then
+  LoadPack('game.pak')
+else
+  WriteLn(StdErr, 'checksum mismatch, refusing to load');
+```
+
+For data that arrives in pieces, create a `TSha256` or `TMd5`, call `Update` as
+many times as needed, then `Final` to read the digest and `PhashSha256Hex` or
+`PhashMd5Hex` to format it. Call `Init` to reuse the object for another hash.
+Both follow their specifications (FIPS 180-4 and RFC 1321) and are checked
+against the standard test vectors.
+
 ## Vendoring
 
 The loader is one file with no dependency beyond the Free Pascal RTL (it uses
@@ -542,10 +595,10 @@ same way whatever mode your program uses. It was developed and tested against
 FPC 3.2.2 and expects a 32-bit or 64-bit target. There is nothing to configure
 and no build step for the loader itself: the file you copy is the whole library.
 
-`pgif.pas`, `pconfig.pas`, and `pdata.pas` vendor the same way. `pgif` uses only
-`SysUtils`, as `ppng` does; `pconfig` and `pdata` use `SysUtils` and `Classes`,
-both standard in the Free Pascal RTL (`pdata` also uses `BaseUnix` on Unix). The
-units are independent, so copy whichever you need.
+`pgif.pas`, `pconfig.pas`, `pdata.pas`, and `phash.pas` vendor the same way.
+`pgif` uses only `SysUtils`, as `ppng` does; `pconfig`, `pdata`, and `phash` use
+`SysUtils` and `Classes`, both standard in the Free Pascal RTL (`pdata` also uses
+`BaseUnix` on Unix). The units are independent, so copy whichever you need.
 
 Because machine-written code carries no copyright, you may vendor any of these
 units with or without its header comment and under whatever terms suit your
@@ -556,8 +609,8 @@ project. The SPDX line in each file records that it is free of restrictions.
 None of the units needs a build. The `Makefile` builds and runs the test
 suites. The loader suites decode a generated corpus and check the result against
 committed PNM ground truth; the config suite parses text in memory and a
-temporary file, and the pdata suite builds a temporary asset tree, so neither
-needs a corpus.
+temporary file, the pdata suite builds a temporary asset tree, and the phash
+suite checks fixed vectors, so none of the three needs a corpus.
 
 ```
 make test           # generate the corpora, build, and run the suites
@@ -598,9 +651,12 @@ CRC, so the malformed bytes reach inflate, defiltering, and pixel extraction
 rather than being rejected at the CRC check; GIF has no such checksum, so plain
 byte mutations reach the LZW and compositing stages directly; the config fuzzer
 seeds from a set of representative files, mutates them, parses each, and runs a
-battery of lookups over the result. Runs are deterministic (`FUZZSEED`,
-`FUZZITER`), so a failure reproduces exactly. `make fuzz-valgrind` runs the same
-under valgrind to catch invalid memory access that does not crash on its own.
+battery of lookups over the result. phash is fuzzed differently, since it parses
+nothing: it hashes random buffers both in one call and streamed in random-sized
+chunks and checks the two digests match, which catches a buffering bug a fixed
+vector set would miss. Runs are deterministic (`FUZZSEED`, `FUZZITER`), so a
+failure reproduces exactly. `make fuzz-valgrind` runs the same under valgrind to
+catch invalid memory access that does not crash on its own.
 
 Three checked builds back the plain test run. `make leakcheck` builds with the
 FPC heap-trace unit and fails on any unfreed block. `make memcheck` runs the
