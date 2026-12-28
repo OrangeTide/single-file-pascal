@@ -82,6 +82,7 @@ begin
   key := Keys[RndMod(Length(Keys))];
   cfg.Get(sec, sub, key, 'def');
   cfg.GetInt(sec, sub, key, -1);
+  cfg.GetBool(sec, sub, key, False);
   a := 0; b := 0;
   cfg.GetInt2(sec, sub, key, a, b);
   cfg.GetFallback(sec, sub, key, 'def');

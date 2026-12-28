@@ -508,7 +508,8 @@ end;
   fallback for a missing or unrecognised value, and a SetBool round-trip. }
 procedure CheckBool;
 var
-  cfg: TConfig;
+  cfg, back: TConfig;
+  text: String;
 begin
   cfg := TConfig.Create;
   try
@@ -518,7 +519,8 @@ begin
       '  t5 = TRUE'#10 + '  t6 = Yes'#10 +
       '  f1 = false'#10 + '  f2 = no'#10 + '  f3 = off'#10 + '  f4 = 0'#10 +
       '  f5 = Off'#10 +
-      '  junk = maybe'#10 + '  blank ='#10);
+      '  junk = maybe'#10 + '  blank ='#10 +
+      '  bare'#10 + '  bare2 ; trailing comment'#10);
     Ok('bool true', cfg.GetBool('b', '', 't1', False));
     Ok('bool yes', cfg.GetBool('b', '', 't2', False));
     Ok('bool on', cfg.GetBool('b', '', 't3', False));
@@ -533,6 +535,24 @@ begin
     Ok('bool unrecognised -> default', cfg.GetBool('b', '', 'junk', True));
     Ok('bool empty -> default', cfg.GetBool('b', '', 'blank', True));
     Ok('bool missing -> default', cfg.GetBool('b', '', 'nope', True));
+
+    { A valueless key is boolean true, even with a default of False, and its
+      inline comment is dropped from the key name. }
+    Ok('bool valueless key true', cfg.GetBool('b', '', 'bare', False));
+    Ok('bool valueless key w/ comment true', cfg.GetBool('b', '', 'bare2', False));
+    Eq('valueless key present, empty string', cfg.Get('b', '', 'bare', 'def'), '');
+    Ok('valueless key listed', Length(cfg.Keys('b', '')) = 15);
+
+    { A valueless key round-trips through the writer as a bare name. }
+    back := TConfig.Create;
+    try
+      text := cfg.SaveToString;
+      Ok('valueless key saved bare', Pos(#9'bare'#10, text) > 0);
+      Ok('reparse valueless', back.LoadFromString(text));
+      Ok('valueless survives round-trip', back.GetBool('b', '', 'bare', False));
+    finally
+      back.Free;
+    end;
 
     cfg.Clear;
     cfg.SetBool('s', '', 'on', True);

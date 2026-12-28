@@ -7,7 +7,8 @@ unit pconfig;
 
   The format is git's config format, not INI. A file is a list of sections, each
   a [section] or [section "subsection"] header followed by key = value lines. A
-  key may repeat, giving a multi-valued key. A line whose first non-blank
+  key may repeat, giving a multi-valued key. A bare key with no = is a valueless
+  key, which git reads as the boolean true (see GetBool). A line whose first non-blank
   character is # or ; is a comment; a # or ; later on a line begins a comment
   only when whitespace precedes it, so a value such as a #rrggbb colour survives
   whole. Section and key names compare case-insensitively; a subsection compares
@@ -30,9 +31,11 @@ type
   TStrArr = array of String;
 
   {** One parsed key = value line, tagged with the section and subsection it fell
-    under. }
+    under. HasValue is False for a valueless key, a bare name with no "=", which
+    git reads as the boolean true; its Val is then empty. }
   TConfigLine = record
     Sec, Sub, Key, Val: String;
+    HasValue: Boolean;
   end;
 
   {** A loaded gitconfig-style file. Create one, Load a path or LoadFromString,
@@ -360,6 +363,26 @@ begin
   ParseValue := Copy(res, 1, keep);
 end;
 
+{ Strip a trailing inline comment from a bare line, by the same rule ParseValue
+  uses: a # or ; begins a comment only when whitespace precedes it, so a token
+  such as a #rrggbb colour is kept whole. Used for a valueless key line, which
+  carries no quoted span. }
+function StripComment(const line: String): String;
+var
+  i: LongInt;
+  prevSp: Boolean;
+begin
+  prevSp := False;
+  for i := 1 to Length(line) do begin
+    if ((line[i] = '#') or (line[i] = ';')) and prevSp then begin
+      StripComment := Copy(line, 1, i - 1);
+      exit;
+    end;
+    prevSp := (line[i] = ' ') or (line[i] = #9);
+  end;
+  StripComment := line;
+end;
+
 { Split a header's inside (between the brackets) into a section and an optional
   subsection. Handles [sec], [sec "sub"], and the unquoted [sec sub], with either
   a space or a tab between the two parts. Returns False for an empty section. }
@@ -431,15 +454,24 @@ begin
         Continue;
       end;
       eq := Pos('=', line);
-      if eq = 0 then Continue;
-      k := Trim(Copy(line, 1, eq - 1));
-      v := ParseValue(Copy(line, eq + 1, Length(line)));
       n := Length(FLines);
       SetLength(FLines, n + 1);
       FLines[n].Sec := curSec;
       FLines[n].Sub := curSub;
-      FLines[n].Key := k;
-      FLines[n].Val := v;
+      if eq = 0 then begin
+        { A bare key with no '=' is a valueless key: git reads it as boolean
+          true. Take the name up to any inline comment, so "bare ; note" keeps
+          just "bare". }
+        FLines[n].Key := Trim(StripComment(line));
+        FLines[n].Val := '';
+        FLines[n].HasValue := False;
+      end else begin
+        k := Trim(Copy(line, 1, eq - 1));
+        v := ParseValue(Copy(line, eq + 1, Length(line)));
+        FLines[n].Key := k;
+        FLines[n].Val := v;
+        FLines[n].HasValue := True;
+      end;
     end;
   finally
     sl.Free;
@@ -544,9 +576,14 @@ end;
 function TConfig.GetBool(const section, subsection, key: String;
   default: Boolean): Boolean;
 var
+  i: LongInt;
   s: String;
 begin
-  s := LowerCase(Trim(Get(section, subsection, key, '')));
+  i := FindLine(section, subsection, key);
+  if i < 0 then begin GetBool := default; exit; end;
+  { A valueless key is boolean true, as in git. }
+  if not FLines[i].HasValue then begin GetBool := True; exit; end;
+  s := LowerCase(Trim(FLines[i].Val));
   if (s = 'true') or (s = 'yes') or (s = 'on') or (s = '1') then
     GetBool := True
   else if (s = 'false') or (s = 'no') or (s = 'off') or (s = '0') then
@@ -668,6 +705,7 @@ begin
   FLines[n].Sub := subsection;
   FLines[n].Key := key;
   FLines[n].Val := value;
+  FLines[n].HasValue := True;
   FLoaded := True;
 end;
 
@@ -676,9 +714,10 @@ var
   i: LongInt;
 begin
   i := FindLine(section, subsection, key);
-  if i >= 0 then
-    FLines[i].Val := value
-  else
+  if i >= 0 then begin
+    FLines[i].Val := value;
+    FLines[i].HasValue := True;
+  end else
     AddValue(section, subsection, key, value);
 end;
 
@@ -776,9 +815,14 @@ begin
         SaveToString := SaveToString + '[' + curSec + ' "' + curSub + '"]' + #10;
       started := True;
     end;
-    v := FLines[i].Val;
-    if ValueNeedsQuote(v) then v := QuoteValue(v);
-    SaveToString := SaveToString + #9 + FLines[i].Key + ' = ' + v + #10;
+    if not FLines[i].HasValue then
+      { a valueless key: write the bare name, which reads back as boolean true }
+      SaveToString := SaveToString + #9 + FLines[i].Key + #10
+    else begin
+      v := FLines[i].Val;
+      if ValueNeedsQuote(v) then v := QuoteValue(v);
+      SaveToString := SaveToString + #9 + FLines[i].Key + ' = ' + v + #10;
+    end;
   end;
 end;
 

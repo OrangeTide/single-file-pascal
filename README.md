@@ -478,7 +478,9 @@ GIF image descriptor and its one-byte-length sub-blocks stay the caller's job.
 
 `pconfig.pas` reads git's config file format. It is not INI and not TOML: a file
 is a list of `[section]` or `[section "subsection"]` headers, each followed by
-`key = value` lines. A key may repeat to give a multi-valued key. Section and
+`key = value` lines. A key may repeat to give a multi-valued key. A bare key
+with no `=` is a valueless key, which git reads as the boolean true (see
+`GetBool`). Section and
 key names compare case-insensitively; a subsection compares exactly, as in git.
 Sections and keys keep their file order, so a caller that lists the subsections
 or keys of a section reads them in the order written.
@@ -535,8 +537,8 @@ falls back to its default. An empty subsection names the bare `[section]`.
   absent or malformed.
 - `GetBool` reads the first value as a git-style boolean: `true`, `yes`, `on`, or
   `1` for true, and `false`, `no`, `off`, or `0` for false, compared without
-  regard to case. It falls back to the default when the key is absent or holds
-  anything else.
+  regard to case. A valueless key (a bare name with no `=`) reads as true, as in
+  git. It falls back to the default when the key is absent or holds anything else.
 - `GetFallback` tries `[section "subsection"]` first, then the bare `[section]`,
   then the default. `GetPath` is `Get` with a leading `~` and any `$VAR`
   expanded, the same expansion `PconfigExpandPath` performs on a bare string.
@@ -955,7 +957,8 @@ in each unit's header.
 
 ### pconfig
 
-- **2026-12-28** Add `GetBool` and `SetBool` for git-style boolean values.
+- **2026-12-28** Add `GetBool` and `SetBool` for git-style boolean values, and
+  parse a bare valueless key as the boolean true.
 - **2026-12-28** Add a gitconfig-style writer and create the target directory on
   save.
 - **2026-12-27** First version: a reader for git's config file format.
