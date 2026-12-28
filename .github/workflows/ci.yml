@@ -102,32 +102,20 @@ jobs:
           fpc -Mobjfpc -Sh -O2 -vw -Fu. -FUbuild -FEbuild tests/test_ppng.pas
           fpc -Mobjfpc -Sh -O2 -vw -Fu. -FUbuild -FEbuild tests/test_pgif.pas
 
-  # Run the real test suite on a big-endian 64-bit arch (s390x) and a 32-bit
-  # arch (armv7) under QEMU, so byte-order and word-size assumptions are checked
-  # on hardware shapes the other jobs never exercise. Debian ships FPC for both.
-  #
-  # The image is pinned by digest because the current debian:bookworm-slim index
-  # no longer carries an s390x manifest. This digest is the bookworm-20260713
-  # slim snapshot, the last one that still includes both s390x and arm/v7.
+  # Run the real test suite on a 32-bit arch (armv7) under QEMU, so word-size
+  # and alignment assumptions are checked on a hardware shape the other jobs
+  # never exercise. Debian ships FPC for armhf.
   cross-arch:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: s390x            # 64-bit, big-endian
-            platform: linux/s390x
-          - arch: armv7            # 32-bit, little-endian
-            platform: linux/arm/v7
     steps:
       - uses: actions/checkout@v6
       - name: Register QEMU binfmt handlers
         run: docker run --rm --privileged tonistiigi/binfmt:qemu-v8.1.5 --install all
-      - name: Build and test under ${{ matrix.arch }}
+      - name: Build and test under armv7
         run: |
-          docker run --rm --platform ${{ matrix.platform }} -v "$PWD":/src \
-            debian@sha256:7b140f374b289a7c2befc338f42ebe6441b7ea838a042bbd5acbfca6ec875818 bash -c '
+          docker run --rm --platform linux/arm/v7 -v "$PWD":/src \
+            debian:bookworm-slim bash -c '
               set -e
               apt-get update -q
               DEBIAN_FRONTEND=noninteractive apt-get install -y \
@@ -136,3 +124,50 @@ jobs:
               cp -r /src /work && cd /work
               rm -rf build tests/data/*.png tests/data/.generated
               make test'
+
+  # Verify big-endian correctness on powerpc64. No public runner offers a
+  # big-endian CPU, and Debian no longer packages FPC for any big-endian arch,
+  # so build an FPC powerpc64 cross compiler from the official source, cross
+  # build both suites, and run them under QEMU user-mode. This is the project's
+  # only big-endian coverage. See the macOS note above for the other gap.
+  big-endian:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      FPCVER: '3.2.2'
+      FPCSHA: 'd542e349de246843d4f164829953d1f5b864126c5b62fd17c9b45b33e23d2f44'
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install host FPC, ppc64 cross binutils and libc, and tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fpc make imagemagick netpbm curl \
+            binutils-powerpc64-linux-gnu gcc-powerpc64-linux-gnu
+      # The cross compiler and RTL build natively, so QEMU is installed after
+      # this step to keep the build off the emulator.
+      - name: Build the FPC powerpc64 cross compiler and RTL
+        run: |
+          curl -fL -o fpc-src.tar.gz \
+            "https://downloads.sourceforge.net/project/freepascal/Source/$FPCVER/fpc-$FPCVER.source.tar.gz"
+          echo "$FPCSHA  fpc-src.tar.gz" | sha256sum -c -
+          tar xzf fpc-src.tar.gz
+          make -C "fpc-$FPCVER/compiler" cycle \
+            CPU_TARGET=powerpc64 OS_TARGET=linux BINUTILSPREFIX=powerpc64-linux-gnu-
+      - name: Install QEMU user-mode
+        run: sudo apt-get install -y qemu-user-static
+      - name: Cross build and run both suites big-endian under QEMU
+        env:
+          QEMU_LD_PREFIX: /usr/powerpc64-linux-gnu
+        run: |
+          src="$PWD/fpc-$FPCVER"
+          ppc="$src/compiler/ppcppc64"
+          rtl="$src/rtl/units/powerpc64-linux"
+          echo "cross compiler: $(file "$ppc" | cut -d, -f1-2)"
+          make data
+          mkdir -p build
+          for t in test_ppng test_pgif; do
+            echo "=== $t (powerpc64, big-endian) ==="
+            qemu-ppc64-static "$ppc" -Tlinux -XPpowerpc64-linux-gnu- \
+              -Fu"$rtl" -Fu. -FUbuild -FEbuild "tests/$t.pas"
+            qemu-ppc64-static "build/$t" tests/data
+          done
