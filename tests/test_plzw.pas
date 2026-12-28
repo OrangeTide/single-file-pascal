@@ -61,12 +61,12 @@ end;
 procedure FillRandom(buf: PByte; len, modulus: LongInt; seed: LongWord);
 var
   i: LongInt;
-  s: LongWord;
+  s: QWord;
 begin
   s := seed;
   for i := 0 to len - 1 do begin
-    s := s * 1103515245 + 12345;
-    buf[i] := Byte((s shr 16) mod LongWord(modulus));
+    s := (s * 1103515245 + 12345) and $FFFFFFFF;
+    buf[i] := Byte((LongWord(s) shr 16) mod LongWord(modulus));
   end;
 end;
 

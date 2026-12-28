@@ -163,6 +163,8 @@ begin
       Dec(w.nbits, 8);
       BwByte(w, Byte((w.acc shr w.nbits) and $FF));
     end;
+    { Keep only the pending bits so the accumulator cannot grow without bound. }
+    w.acc := w.acc and ((LongWord(1) shl w.nbits) - 1);
   end else begin
     { Place the code above the pending bits; spill from the bottom so the code's
       low bit lands first in the stream. }
@@ -335,6 +337,8 @@ var
       end;
       Dec(bitCnt, codeSize);
       GetCode := LongInt((acc shr bitCnt) and ((LongWord(1) shl codeSize) - 1));
+      { Drop the consumed high bits so the accumulator stays bounded. }
+      acc := acc and ((LongWord(1) shl bitCnt) - 1);
     end else begin
       while bitCnt < codeSize do begin
         if bitPos >= len then begin GetCode := -1; exit; end;
