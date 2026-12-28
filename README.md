@@ -17,6 +17,8 @@ build, with no external library to link.
   [Asset files with pdata](#asset-files-with-pdata).
 - `phash.pas`, SHA-256 and MD5 with buffer and file helpers. See
   [Hashing with phash](#hashing-with-phash).
+- `pfontfind.pas`, a locator for a usable system TrueType font. See
+  [Finding a font with pfontfind](#finding-a-font-with-pfontfind).
 
 The two loaders take their interface from
 [`stb_image.h`](https://github.com/nothings/stb): add the unit to your `uses`
@@ -577,6 +579,44 @@ many times as needed, then `Final` to read the digest and `PhashSha256Hex` or
 Both follow their specifications (FIPS 180-4 and RFC 1321) and are checked
 against the standard test vectors.
 
+## Finding a font with pfontfind
+
+`pfontfind.pas` finds a usable TrueType file on the host at run time, so a
+program that draws text needs no font path baked into its source or its build.
+
+```pascal
+uses pfontfind;
+
+function PfontFindFile(const prefer: String = '';
+  const envVar: String = 'PFONT'): String;
+```
+
+`PfontFindFile` returns a readable font path, or `''` when it finds none. It
+looks in order:
+
+1. the override environment variable, `PFONT` by default, so a user or a
+   launcher can force a specific file.
+2. the platform's own pick: on Linux it asks fontconfig through `fc-match`; on
+   macOS it maps the family to a shipped system font (and tries fontconfig too,
+   in case it was installed); on Windows it scans the system Fonts directory.
+3. a short list of common system font locations.
+
+`prefer` names a fontconfig family to try first, such as `'monospace'` or
+`'serif'`; `''` asks for a default sans. It is ignored on Windows, which has no
+fontconfig. `envVar` names the override variable, so an app can use its own, for
+example `PfontFindFile('', 'MYAPP_FONT')`.
+
+```pascal
+font := PfontFindFile('monospace');
+if font = '' then
+  font := PdataPath('fonts/bundled.ttf');   { fall back to a shipped font }
+```
+
+An app that ships its own font should prefer it, locating it with pdata as
+above, and fall back to `PfontFindFile` only when the bundled file is missing.
+The family passed to `fc-match` is shell-quoted, so a value with spaces or shell
+metacharacters is matched literally and cannot run a command.
+
 ## Vendoring
 
 The loader is one file with no dependency beyond the Free Pascal RTL (it uses
@@ -595,10 +635,11 @@ same way whatever mode your program uses. It was developed and tested against
 FPC 3.2.2 and expects a 32-bit or 64-bit target. There is nothing to configure
 and no build step for the loader itself: the file you copy is the whole library.
 
-`pgif.pas`, `pconfig.pas`, `pdata.pas`, and `phash.pas` vendor the same way.
-`pgif` uses only `SysUtils`, as `ppng` does; `pconfig`, `pdata`, and `phash` use
-`SysUtils` and `Classes`, both standard in the Free Pascal RTL (`pdata` also uses
-`BaseUnix` on Unix). The units are independent, so copy whichever you need.
+The other units vendor the same way. `pgif` uses only `SysUtils`, as `ppng`
+does; `pconfig`, `pdata`, and `phash` use `SysUtils` and `Classes` (`pdata` also
+uses `BaseUnix` on Unix); `pfontfind` uses `SysUtils` and, on Unix, the `Unix`
+unit for `fc-match`. All are standard in the Free Pascal RTL. The units are
+independent, so copy whichever you need.
 
 Because machine-written code carries no copyright, you may vendor any of these
 units with or without its header comment and under whatever terms suit your
@@ -609,8 +650,9 @@ project. The SPDX line in each file records that it is free of restrictions.
 None of the units needs a build. The `Makefile` builds and runs the test
 suites. The loader suites decode a generated corpus and check the result against
 committed PNM ground truth; the config suite parses text in memory and a
-temporary file, the pdata suite builds a temporary asset tree, and the phash
-suite checks fixed vectors, so none of the three needs a corpus.
+temporary file, the pdata suite builds a temporary asset tree, the phash suite
+checks fixed vectors, and the pfontfind suite uses temporary files and the
+environment, so none of them needs a corpus.
 
 ```
 make test           # generate the corpora, build, and run the suites

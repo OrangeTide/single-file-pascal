@@ -1,6 +1,6 @@
 # Makefile : build and test the ppng PNG loader, the pgif GIF loader, the
-# pconfig settings reader, the pdata asset-directory locator, and the phash
-# SHA-256/MD5 unit.
+# pconfig settings reader, the pdata asset-directory locator, the phash
+# SHA-256/MD5 unit, and the pfontfind system-font locator.
 # SPDX-License-Identifier: Unlicense OR CC0-1.0
 
 FPC      ?= fpc
@@ -36,6 +36,10 @@ HTESTBIN := $(BUILD)/test_phash
 HFUZZSRC := tests/fuzz_phash.pas
 HFUZZBIN := $(BUILD)/fuzz_phash
 
+FFUNIT   := pfontfind.pas
+FTESTSRC := tests/test_pfontfind.pas
+FTESTBIN := $(BUILD)/test_pfontfind
+
 # FPC runtime checks: range, overflow, stack, object range, and assertions. The
 # nearest FPC equivalent of a UBSan pass. ASan and UBSan proper instrument C and
 # C++ through gcc or clang and do not apply to FPC-generated code; the memcheck
@@ -51,7 +55,7 @@ STAMP    := $(DATA)/.generated
 
 .PHONY: all test data leakcheck memcheck rtcheck fuzz fuzz-valgrind clean help
 
-all: $(TESTBIN) $(GTESTBIN) $(CTESTBIN) $(DTESTBIN) $(HTESTBIN)
+all: $(TESTBIN) $(GTESTBIN) $(CTESTBIN) $(DTESTBIN) $(HTESTBIN) $(FTESTBIN)
 
 $(TESTBIN): $(TESTSRC) $(UNIT) | $(BUILD)
 	$(FPC) $(FPCFLAGS) -FU$(BUILD) -FE$(BUILD) $(TESTSRC)
@@ -68,6 +72,9 @@ $(DTESTBIN): $(DTESTSRC) $(DATUNIT) | $(BUILD)
 $(HTESTBIN): $(HTESTSRC) $(HUNIT) | $(BUILD)
 	$(FPC) $(FPCFLAGS) -FU$(BUILD) -FE$(BUILD) $(HTESTSRC)
 
+$(FTESTBIN): $(FTESTSRC) $(FFUNIT) | $(BUILD)
+	$(FPC) $(FPCFLAGS) -FU$(BUILD) -FE$(BUILD) $(FTESTSRC)
+
 $(BUILD):
 	mkdir -p $(BUILD)
 
@@ -79,12 +86,13 @@ $(STAMP): tests/gen.sh $(PNMSRC)
 
 # Build and run every test suite. The config suite parses in-memory text and a
 # temp file, so it needs no corpus.
-test: $(STAMP) $(TESTBIN) $(GTESTBIN) $(CTESTBIN) $(DTESTBIN) $(HTESTBIN)
+test: $(STAMP) $(TESTBIN) $(GTESTBIN) $(CTESTBIN) $(DTESTBIN) $(HTESTBIN) $(FTESTBIN)
 	$(TESTBIN) $(DATA)
 	$(GTESTBIN) $(DATA)
 	$(CTESTBIN)
 	$(DTESTBIN)
 	$(HTESTBIN)
+	$(FTESTBIN)
 
 # Leak check using the Free Pascal heap trace unit (heaptrc). heaptrc ends with
 # a line "<n> unfreed memory block(s) : <bytes>". Some builds print it only on a
@@ -96,7 +104,8 @@ leakcheck: $(STAMP) | $(BUILD)
 	$(FPC) $(FPCFLAGS) -gh -gl -FU$(BUILD) -FE$(BUILD) $(CTESTSRC)
 	$(FPC) $(FPCFLAGS) -gh -gl -FU$(BUILD) -FE$(BUILD) $(DTESTSRC)
 	$(FPC) $(FPCFLAGS) -gh -gl -FU$(BUILD) -FE$(BUILD) $(HTESTSRC)
-	@out="$$($(TESTBIN) $(DATA) 2>&1; $(GTESTBIN) $(DATA) 2>&1; $(CTESTBIN) 2>&1; $(DTESTBIN) 2>&1; $(HTESTBIN) 2>&1)"; \
+	$(FPC) $(FPCFLAGS) -gh -gl -FU$(BUILD) -FE$(BUILD) $(FTESTSRC)
+	@out="$$($(TESTBIN) $(DATA) 2>&1; $(GTESTBIN) $(DATA) 2>&1; $(CTESTBIN) 2>&1; $(DTESTBIN) 2>&1; $(HTESTBIN) 2>&1; $(FTESTBIN) 2>&1)"; \
 	  echo "$$out"; \
 	  if echo "$$out" | grep -qE '[1-9][0-9]* unfreed memory block'; then \
 	    echo 'FAIL: heaptrc reported unfreed memory'; exit 1; \
@@ -104,7 +113,7 @@ leakcheck: $(STAMP) | $(BUILD)
 	  echo 'leakcheck: no unfreed blocks'
 
 # Deeper leak and memory-error check using valgrind on the plain binaries.
-memcheck: $(STAMP) $(TESTBIN) $(GTESTBIN) $(CTESTBIN) $(DTESTBIN) $(HTESTBIN)
+memcheck: $(STAMP) $(TESTBIN) $(GTESTBIN) $(CTESTBIN) $(DTESTBIN) $(HTESTBIN) $(FTESTBIN)
 	valgrind --error-exitcode=1 --leak-check=full --errors-for-leak-kinds=all \
 	  $(TESTBIN) $(DATA)
 	valgrind --error-exitcode=1 --leak-check=full --errors-for-leak-kinds=all \
@@ -115,6 +124,8 @@ memcheck: $(STAMP) $(TESTBIN) $(GTESTBIN) $(CTESTBIN) $(DTESTBIN) $(HTESTBIN)
 	  $(DTESTBIN)
 	valgrind --error-exitcode=1 --leak-check=full --errors-for-leak-kinds=all \
 	  $(HTESTBIN)
+	valgrind --error-exitcode=1 --leak-check=full --errors-for-leak-kinds=all \
+	  $(FTESTBIN)
 
 # Build each suite with the runtime checks on, in a separate output dir so the
 # checked units never mix with the plain ones, then run them.
@@ -125,11 +136,13 @@ rtcheck: $(STAMP) | $(BUILD)
 	$(FPC) $(FPCFLAGS) $(RTFLAGS) -FU$(BUILD)/rt -FE$(BUILD)/rt $(CTESTSRC)
 	$(FPC) $(FPCFLAGS) $(RTFLAGS) -FU$(BUILD)/rt -FE$(BUILD)/rt $(DTESTSRC)
 	$(FPC) $(FPCFLAGS) $(RTFLAGS) -FU$(BUILD)/rt -FE$(BUILD)/rt $(HTESTSRC)
+	$(FPC) $(FPCFLAGS) $(RTFLAGS) -FU$(BUILD)/rt -FE$(BUILD)/rt $(FTESTSRC)
 	$(BUILD)/rt/test_ppng $(DATA)
 	$(BUILD)/rt/test_pgif $(DATA)
 	$(BUILD)/rt/test_pconfig
 	$(BUILD)/rt/test_pdata
 	$(BUILD)/rt/test_phash
+	$(BUILD)/rt/test_pfontfind
 
 # Mutation fuzzers. Deterministic: override FUZZSEED and FUZZITER to vary or
 # extend a run. A failure reproduces by rerunning with the same values.
