@@ -136,7 +136,7 @@ type
 
   TPalette = record
     size: LongInt;
-    rgb: array[0..255 * 3 - 1] of Byte;
+    rgb: array[0..256 * 3 - 1] of Byte;   { up to 256 colours, 3 bytes each }
   end;
 
   TGif = record
