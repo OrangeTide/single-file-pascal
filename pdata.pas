@@ -1,4 +1,6 @@
-{ SPDX-License-Identifier: Unlicense OR CC0-1.0 }
+{ SPDX-License-Identifier: Unlicense OR CC0-1.0
+  Copyright 2026 Jon Mayo
+  Created: December 27, 2026 }
 unit pdata;
 {** Locate an application's read-only data directory, for assets an app ships
   rather than files a user edits.

@@ -1,4 +1,6 @@
-{ SPDX-License-Identifier: Unlicense OR CC0-1.0 }
+{ SPDX-License-Identifier: Unlicense OR CC0-1.0
+  Copyright 2026 Jon Mayo
+  Created: December 27, 2026 }
 unit pgif;
 {** Single file GIF loader, a companion to ppng, inspired by stb_image.h.
   Decodes the GIF87a and GIF89a formats: the global and local colour tables,

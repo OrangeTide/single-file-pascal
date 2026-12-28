@@ -1,4 +1,6 @@
-{ SPDX-License-Identifier: Unlicense OR CC0-1.0 }
+{ SPDX-License-Identifier: Unlicense OR CC0-1.0
+  Copyright 2026 Jon Mayo
+  Created: December 27, 2026 }
 unit phash;
 {** SHA-256 and MD5, streaming, with buffer and file helpers.
 

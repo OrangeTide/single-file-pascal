@@ -1,4 +1,6 @@
-{ SPDX-License-Identifier: Unlicense OR CC0-1.0 }
+{ SPDX-License-Identifier: Unlicense OR CC0-1.0
+  Copyright 2026 Jon Mayo
+  Created: December 28, 2026 }
 unit sdl3util;
 {** A convenience layer over the raw sdl3 binding.
 

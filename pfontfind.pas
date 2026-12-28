@@ -1,4 +1,6 @@
-{ SPDX-License-Identifier: Unlicense OR CC0-1.0 }
+{ SPDX-License-Identifier: Unlicense OR CC0-1.0
+  Copyright 2026 Jon Mayo
+  Created: December 27, 2026 }
 unit pfontfind;
 {** Find a usable system font at run time, so an app needs no hardcoded path.
 

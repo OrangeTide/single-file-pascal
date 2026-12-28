@@ -1,4 +1,7 @@
-{ SPDX-License-Identifier: Unlicense OR CC0-1.0 }
+{ SPDX-License-Identifier: Unlicense OR CC0-1.0
+  Copyright 2026 Jon Mayo
+  Created: December 15, 2026
+  Updated: December 27, 2026 }
 unit ppng;
 {** Single file PNG loader, inspired by stb_image.h.
   Decodes the PNG baseline (all colour types, bit depths 1..16, every scanline
