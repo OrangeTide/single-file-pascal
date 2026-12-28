@@ -67,15 +67,17 @@ test: $(STAMP) $(TESTBIN) $(GTESTBIN) $(CTESTBIN)
 	$(GTESTBIN) $(DATA)
 	$(CTESTBIN)
 
-# Leak check using the Free Pascal heap trace unit (heaptrc). heaptrc reports
-# "unfreed" blocks when any leak, so fail if either suite's report mentions any.
+# Leak check using the Free Pascal heap trace unit (heaptrc). heaptrc ends with
+# a line "<n> unfreed memory block(s) : <bytes>". Some builds print it only on a
+# leak, others always (with n = 0), so match a nonzero count rather than the
+# word alone, and fail if either suite leaks.
 leakcheck: $(STAMP) | $(BUILD)
 	$(FPC) $(FPCFLAGS) -gh -gl -FU$(BUILD) -FE$(BUILD) $(TESTSRC)
 	$(FPC) $(FPCFLAGS) -gh -gl -FU$(BUILD) -FE$(BUILD) $(GTESTSRC)
 	$(FPC) $(FPCFLAGS) -gh -gl -FU$(BUILD) -FE$(BUILD) $(CTESTSRC)
 	@out="$$($(TESTBIN) $(DATA) 2>&1; $(GTESTBIN) $(DATA) 2>&1; $(CTESTBIN) 2>&1)"; \
 	  echo "$$out"; \
-	  if echo "$$out" | grep -q unfreed; then \
+	  if echo "$$out" | grep -qE '[1-9][0-9]* unfreed memory block'; then \
 	    echo 'FAIL: heaptrc reported unfreed memory'; exit 1; \
 	  fi; \
 	  echo 'leakcheck: no unfreed blocks'
