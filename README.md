@@ -19,6 +19,8 @@ build, with no external library to link.
   [Hashing with phash](#hashing-with-phash).
 - `pfontfind.pas`, a locator for a usable system TrueType font. See
   [Finding a font with pfontfind](#finding-a-font-with-pfontfind).
+- `sdl3.pas`, a runtime-loaded SDL3 binding, with a `sdl3util.pas` companion.
+  See [SDL3 with sdl3](#sdl3-with-sdl3).
 
 The two loaders take their interface from
 [`stb_image.h`](https://github.com/nothings/stb): add the unit to your `uses`
@@ -617,6 +619,48 @@ above, and fall back to `PfontFindFile` only when the bundled file is missing.
 The family passed to `fc-match` is shell-quoted, so a value with spaces or shell
 metacharacters is matched literally and cannot run a command.
 
+## SDL3 with sdl3
+
+`sdl3.pas` binds the SDL3 entry points a small game or tool needs: video and
+windows, the 2D renderer, textures, surfaces, events and text input, the
+clipboard, a device audio stream, and the OpenGL context calls. `sdl3util.pas`
+is an optional companion with Pascal-string and rectangle-builder helpers over
+the raw binding.
+
+Unlike a usual binding, this one links nothing. It loads libSDL3 at run time
+through the RTL `dynlibs` unit, so a program compiles and ships with no SDL3
+present and resolves the library when it starts. Call `Sdl3Load` once before any
+`SDL_` call and check the result:
+
+```pascal
+uses sdl3, sdl3util;
+
+begin
+  if not Sdl3Load then begin
+    WriteLn(StdErr, 'SDL3 not available: ', Sdl3Error);
+    Halt(1);
+  end;
+  if not SDL_Init(SDL_INIT_VIDEO) then
+    WriteLn(StdErr, SdlError);
+  { ... }
+  SDL_Quit();
+  Sdl3Unload;
+end.
+```
+
+`Sdl3Load` takes an optional library name to override the platform default
+(`libSDL3.so.0` on Linux, `libSDL3.dylib` on macOS, `SDL3.dll` on Windows). It
+returns `False` and sets `Sdl3Error` when the library cannot be loaded or a
+symbol is missing. `Sdl3Loaded` reports the current state, and `Sdl3Unload`
+releases the library. Because the entry points are function-pointer variables, a
+call that passes no argument needs empty parentheses, such as `SDL_Quit()` and
+`SDL_GetTicks()`.
+
+The constants and struct layouts follow the SDL3 headers, verified against SDL
+3.4. This is the one unit in the collection that is two files (`sdl3.pas` plus
+the optional `sdl3util.pas`) and the one that needs a runtime dependency,
+libSDL3, on the machine that runs the program.
+
 ## Vendoring
 
 The loader is one file with no dependency beyond the Free Pascal RTL (it uses
@@ -638,8 +682,10 @@ and no build step for the loader itself: the file you copy is the whole library.
 The other units vendor the same way. `pgif` uses only `SysUtils`, as `ppng`
 does; `pconfig`, `pdata`, and `phash` use `SysUtils` and `Classes` (`pdata` also
 uses `BaseUnix` on Unix); `pfontfind` uses `SysUtils` and, on Unix, the `Unix`
-unit for `fc-match`. All are standard in the Free Pascal RTL. The units are
-independent, so copy whichever you need.
+unit for `fc-match`; `sdl3` uses `ctypes` and `dynlibs`, and `sdl3util` uses
+`ctypes`. All are standard in the Free Pascal RTL. The units are independent, so
+copy whichever you need, except that `sdl3util` needs `sdl3`, and `sdl3` needs
+libSDL3 present on the machine that runs the program.
 
 Because machine-written code carries no copyright, you may vendor any of these
 units with or without its header comment and under whatever terms suit your
@@ -652,7 +698,9 @@ suites. The loader suites decode a generated corpus and check the result against
 committed PNM ground truth; the config suite parses text in memory and a
 temporary file, the pdata suite builds a temporary asset tree, the phash suite
 checks fixed vectors, and the pfontfind suite uses temporary files and the
-environment, so none of them needs a corpus.
+environment, so none of them needs a corpus. The sdl3 smoke checks the helper
+builders, then loads libSDL3 and resolves the entry points; it skips cleanly
+when the library is absent, so it is safe to run with or without SDL3 installed.
 
 ```
 make test           # generate the corpora, build, and run the suites

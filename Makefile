@@ -1,6 +1,6 @@
 # Makefile : build and test the ppng PNG loader, the pgif GIF loader, the
 # pconfig settings reader, the pdata asset-directory locator, the phash
-# SHA-256/MD5 unit, and the pfontfind system-font locator.
+# SHA-256/MD5 unit, the pfontfind system-font locator, and the sdl3 binding.
 # SPDX-License-Identifier: Unlicense OR CC0-1.0
 
 FPC      ?= fpc
@@ -40,6 +40,11 @@ FFUNIT   := pfontfind.pas
 FTESTSRC := tests/test_pfontfind.pas
 FTESTBIN := $(BUILD)/test_pfontfind
 
+SDLUNIT  := sdl3.pas
+SDLUTIL  := sdl3util.pas
+SMOKESRC := tests/smoke_sdl3.pas
+SMOKEBIN := $(BUILD)/smoke_sdl3
+
 # FPC runtime checks: range, overflow, stack, object range, and assertions. The
 # nearest FPC equivalent of a UBSan pass. ASan and UBSan proper instrument C and
 # C++ through gcc or clang and do not apply to FPC-generated code; the memcheck
@@ -55,7 +60,7 @@ STAMP    := $(DATA)/.generated
 
 .PHONY: all test data leakcheck memcheck rtcheck fuzz fuzz-valgrind clean help
 
-all: $(TESTBIN) $(GTESTBIN) $(CTESTBIN) $(DTESTBIN) $(HTESTBIN) $(FTESTBIN)
+all: $(TESTBIN) $(GTESTBIN) $(CTESTBIN) $(DTESTBIN) $(HTESTBIN) $(FTESTBIN) $(SMOKEBIN)
 
 $(TESTBIN): $(TESTSRC) $(UNIT) | $(BUILD)
 	$(FPC) $(FPCFLAGS) -FU$(BUILD) -FE$(BUILD) $(TESTSRC)
@@ -75,6 +80,12 @@ $(HTESTBIN): $(HTESTSRC) $(HUNIT) | $(BUILD)
 $(FTESTBIN): $(FTESTSRC) $(FFUNIT) | $(BUILD)
 	$(FPC) $(FPCFLAGS) -FU$(BUILD) -FE$(BUILD) $(FTESTSRC)
 
+# The sdl3 binding loads libSDL3 at run time, so it links nothing and compiles
+# with no SDL3 present. The smoke runs the loader and skips if the library is
+# absent, so it is safe to run everywhere.
+$(SMOKEBIN): $(SMOKESRC) $(SDLUNIT) $(SDLUTIL) | $(BUILD)
+	$(FPC) $(FPCFLAGS) -FU$(BUILD) -FE$(BUILD) $(SMOKESRC)
+
 $(BUILD):
 	mkdir -p $(BUILD)
 
@@ -86,13 +97,14 @@ $(STAMP): tests/gen.sh $(PNMSRC)
 
 # Build and run every test suite. The config suite parses in-memory text and a
 # temp file, so it needs no corpus.
-test: $(STAMP) $(TESTBIN) $(GTESTBIN) $(CTESTBIN) $(DTESTBIN) $(HTESTBIN) $(FTESTBIN)
+test: $(STAMP) $(TESTBIN) $(GTESTBIN) $(CTESTBIN) $(DTESTBIN) $(HTESTBIN) $(FTESTBIN) $(SMOKEBIN)
 	$(TESTBIN) $(DATA)
 	$(GTESTBIN) $(DATA)
 	$(CTESTBIN)
 	$(DTESTBIN)
 	$(HTESTBIN)
 	$(FTESTBIN)
+	$(SMOKEBIN)
 
 # Leak check using the Free Pascal heap trace unit (heaptrc). heaptrc ends with
 # a line "<n> unfreed memory block(s) : <bytes>". Some builds print it only on a
