@@ -916,6 +916,12 @@ for collection-wide ideas that have no home yet. Nothing here is a commitment.
 - A TIFF reader or writer to share the codec. The MSB-first packing and the
   early-change code growth are already in place for it.
 
+### pconfig
+
+- A `Has` presence check, to tell a key that is set from one that is absent
+  without reading its value. The parser already stores every key, valueless
+  ones included, so this is a thin lookup over `FindLine`.
+
 ### Unassigned
 
 Candidate units not yet started, each a single file in the same spirit:
