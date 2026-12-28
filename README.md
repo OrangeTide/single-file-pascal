@@ -1,5 +1,7 @@
 # single-file-pascal
 
+[![CI](https://github.com/OrangeTide/single-file-pascal/actions/workflows/ci.yml/badge.svg)](https://github.com/OrangeTide/single-file-pascal/actions/workflows/ci.yml)
+
 A small collection of independent single-file units for Free Pascal, in the
 spirit of the [single-file C header libraries](https://github.com/nothings/stb).
 Each unit is one source file and stands alone with no dependency on the others,
