@@ -8,9 +8,11 @@ unit pgif;
   LZW image data, interlacing, the graphic-control transparency and frame
   disposal methods, and the NETSCAPE loop extension. Frames come back fully
   composited onto the logical screen as a flat 8-bit-per-channel buffer. It also
-  writes single-frame GIF89a from palette indices. The API is flat and returns
-  nil or False on failure rather than raising; a per-thread reason string
-  explains the last failure. See README.md for the contract. }
+  writes single-frame GIF89a, either from palette indices or from RGB and RGBA
+  pixels it reduces to a palette, keeping a 256-colour image exactly and median-
+  cutting a richer one. The API is flat and returns nil or False on failure
+  rather than raising; a per-thread reason string explains the last failure. See
+  README.md for the contract. }
 
 {$mode objfpc}{$H+}
 
@@ -81,6 +83,21 @@ function PgifWriteIndexed(const fileName: String; width, height: LongInt;
 function PgifWriteIndexedToMemory(width, height: LongInt;
   indices: PByte; palette: PByte; paletteCount: LongInt;
   transparentIndex: LongInt; out outLen: LongInt): PByte;
+
+{ Write a single-frame GIF89a from 8-bit pixels, reducing them to a palette.
+  pixels holds width*height*channels bytes, row major and top to bottom, with
+  channels 1 (grey), 2 (grey+alpha), 3 (rgb), or 4 (rgba). An image with 256 or
+  fewer distinct colours keeps them exactly; a richer one is quantised to 256.
+  With an alpha channel, a pixel whose alpha is below half maps to a single
+  transparent palette entry, the one bit of transparency GIF allows. Returns
+  False on failure; see PgifFailureReason. }
+function PgifWrite(const fileName: String; width, height, channels: LongInt;
+  pixels: PByte): Boolean;
+
+{ Encode the same GIF into a freshly allocated buffer, with its length in outLen.
+  Returns nil on failure; free the result with PgifFree. }
+function PgifWriteToMemory(width, height, channels: LongInt; pixels: PByte;
+  out outLen: LongInt): PByte;
 
 { Set per-thread size limits for later load calls. A value of 0, the default,
   means no limit for that field. maxPixels caps width*height of the logical
@@ -961,6 +978,363 @@ begin
   WByte(w, BlockTrailer);
 end;
 
+{ Build the GIF in a growable buffer and hand a trimmed copy to the caller, or
+  nil with a reason set if WriteGif rejects the arguments. }
+function EmitGifToMemory(width, height: LongInt; indices, palette: PByte;
+  paletteCount, transparentIndex: LongInt; out outLen: LongInt): PByte;
+var
+  w: TGifWriter;
+begin
+  outLen := 0;
+  EmitGifToMemory := nil;
+  WInit(w, 1024);
+  try
+    try
+      WriteGif(w, width, height, indices, palette, paletteCount, transparentIndex);
+      EmitGifToMemory := GetMem(w.len);
+      Move(w.buf^, EmitGifToMemory^, w.len);
+      outLen := w.len;
+    except
+      on e: Exception do begin
+        gReason := e.Message;
+        EmitGifToMemory := nil;
+        outLen := 0;
+      end;
+    end;
+  finally
+    WFree(w);
+  end;
+end;
+
+{ ---- Colour quantisation (for the RGB/RGBA writer) ---- }
+
+const
+  QBits = 5;                            { bits per channel in the histogram }
+  QLevels = 1 shl QBits;                { 32 }
+  QBuckets = QLevels * QLevels * QLevels;  { 32768 }
+  AlphaCutoff = 128;                    { below this an alpha is transparent }
+
+type
+  { One occupied histogram cell: a 15-bit colour box with its pixel count and
+    the full-precision channel sums, so a merged box averages accurately. }
+  TQCell = record
+    bucket: LongInt;
+    sumR, sumG, sumB, count: LongInt;
+    r, g, b: Byte;
+  end;
+  TQCellArray = array of TQCell;
+
+{ Pull one pixel's colour and alpha out of the source layout. }
+procedure GetPixel(pixels: PByte; channels, i: LongInt; out r, g, b, a: Byte);
+var
+  p: PByte;
+begin
+  p := pixels + Int64(i) * channels;
+  case channels of
+    1: begin r := p[0]; g := p[0]; b := p[0]; a := 255; end;
+    2: begin r := p[0]; g := p[0]; b := p[0]; a := p[1]; end;
+    3: begin r := p[0]; g := p[1]; b := p[2]; a := 255; end;
+  else begin r := p[0]; g := p[1]; b := p[2]; a := p[3]; end;
+  end;
+end;
+
+function BucketOf(r, g, b: Byte): LongInt;
+begin
+  BucketOf := ((LongInt(r) shr (8 - QBits)) shl (2 * QBits))
+    or ((LongInt(g) shr (8 - QBits)) shl QBits)
+    or (LongInt(b) shr (8 - QBits));
+end;
+
+{ Sort cells[lo..hi] in place by one channel (0=r, 1=g, 2=b), a plain
+  quicksort with an insertion-sort tail for small ranges. }
+procedure SortCells(var cells: TQCellArray; lo, hi, channel: LongInt);
+var
+  i, j: LongInt;
+  pivot: Byte;
+  tmp: TQCell;
+
+  function Key(const c: TQCell): Byte;
+  begin
+    case channel of
+      0: Key := c.r;
+      1: Key := c.g;
+    else Key := c.b;
+    end;
+  end;
+
+begin
+  while hi - lo > 12 do begin
+    pivot := Key(cells[(lo + hi) div 2]);
+    i := lo;
+    j := hi;
+    repeat
+      while Key(cells[i]) < pivot do Inc(i);
+      while Key(cells[j]) > pivot do Dec(j);
+      if i <= j then begin
+        tmp := cells[i]; cells[i] := cells[j]; cells[j] := tmp;
+        Inc(i); Dec(j);
+      end;
+    until i > j;
+    { Recurse into the smaller side, loop on the larger, to bound depth. }
+    if (j - lo) < (hi - i) then begin
+      SortCells(cells, lo, j, channel);
+      lo := i;
+    end else begin
+      SortCells(cells, i, hi, channel);
+      hi := j;
+    end;
+  end;
+  for i := lo + 1 to hi do begin
+    tmp := cells[i];
+    j := i - 1;
+    while (j >= lo) and (Key(cells[j]) > Key(tmp)) do begin
+      cells[j + 1] := cells[j];
+      Dec(j);
+    end;
+    cells[j + 1] := tmp;
+  end;
+end;
+
+{ Reduce the occupied cells to at most maxColors boxes by median cut, writing
+  each box's average colour into palette and recording, for every cell, the box
+  (palette index) it fell in through bucketToPal. Returns the box count. }
+function MedianCut(var cells: TQCellArray; cellCount, maxColors: LongInt;
+  palette: PByte; bucketToPal: PLongInt): LongInt;
+var
+  boxLo, boxHi: array of LongInt;
+  nboxes, best, bestSpread, b, i, c: LongInt;
+  lo, hi, ch, mn, mx, spread, half, acc, mid: LongInt;
+  rmn, rmx, gmn, gmx, bmn, bmx: LongInt;
+  sumR, sumG, sumB, cnt: LongInt;
+begin
+  SetLength(boxLo, maxColors);
+  SetLength(boxHi, maxColors);
+  boxLo[0] := 0;
+  boxHi[0] := cellCount - 1;
+  nboxes := 1;
+
+  while nboxes < maxColors do begin
+    { Pick the widest splittable box, measuring spread on its best channel. }
+    best := -1;
+    bestSpread := -1;
+    for b := 0 to nboxes - 1 do begin
+      if boxHi[b] <= boxLo[b] then continue;
+      rmn := 256; rmx := -1; gmn := 256; gmx := -1; bmn := 256; bmx := -1;
+      for i := boxLo[b] to boxHi[b] do begin
+        if cells[i].r < rmn then rmn := cells[i].r;
+        if cells[i].r > rmx then rmx := cells[i].r;
+        if cells[i].g < gmn then gmn := cells[i].g;
+        if cells[i].g > gmx then gmx := cells[i].g;
+        if cells[i].b < bmn then bmn := cells[i].b;
+        if cells[i].b > bmx then bmx := cells[i].b;
+      end;
+      spread := rmx - rmn;
+      if (gmx - gmn) > spread then spread := gmx - gmn;
+      if (bmx - bmn) > spread then spread := bmx - bmn;
+      if spread > bestSpread then begin bestSpread := spread; best := b; end;
+    end;
+    if best < 0 then break;   { every box is a single cell }
+
+    lo := boxLo[best];
+    hi := boxHi[best];
+    rmn := 256; rmx := -1; gmn := 256; gmx := -1; bmn := 256; bmx := -1;
+    for i := lo to hi do begin
+      if cells[i].r < rmn then rmn := cells[i].r;
+      if cells[i].r > rmx then rmx := cells[i].r;
+      if cells[i].g < gmn then gmn := cells[i].g;
+      if cells[i].g > gmx then gmx := cells[i].g;
+      if cells[i].b < bmn then bmn := cells[i].b;
+      if cells[i].b > bmx then bmx := cells[i].b;
+    end;
+    ch := 0; mn := rmn; mx := rmx;
+    if (gmx - gmn) > (mx - mn) then begin ch := 1; mn := gmn; mx := gmx; end;
+    if (bmx - bmn) > (mx - mn) then begin ch := 2; mn := bmn; mx := bmx; end;
+
+    SortCells(cells, lo, hi, ch);
+
+    { Split where the running pixel count passes half the box. }
+    half := 0;
+    for i := lo to hi do half := half + cells[i].count;
+    half := half div 2;
+    acc := 0;
+    mid := lo;
+    for i := lo to hi - 1 do begin
+      acc := acc + cells[i].count;
+      if acc >= half then begin mid := i; break; end;
+      mid := i;
+    end;
+    if mid >= hi then mid := hi - 1;   { keep both halves non-empty }
+
+    boxHi[best] := mid;
+    boxLo[nboxes] := mid + 1;
+    boxHi[nboxes] := hi;
+    Inc(nboxes);
+  end;
+
+  { Emit each box's average colour and tag its cells with the palette index. }
+  for b := 0 to nboxes - 1 do begin
+    sumR := 0; sumG := 0; sumB := 0; cnt := 0;
+    for i := boxLo[b] to boxHi[b] do begin
+      sumR := sumR + cells[i].sumR;
+      sumG := sumG + cells[i].sumG;
+      sumB := sumB + cells[i].sumB;
+      cnt := cnt + cells[i].count;
+      bucketToPal[cells[i].bucket] := b;
+    end;
+    if cnt = 0 then cnt := 1;
+    palette[b * 3] := Byte((sumR + cnt div 2) div cnt);
+    palette[b * 3 + 1] := Byte((sumG + cnt div 2) div cnt);
+    palette[b * 3 + 2] := Byte((sumB + cnt div 2) div cnt);
+  end;
+  c := nboxes;
+  MedianCut := c;
+end;
+
+{ Reduce pixels to palette indices. Allocates indices (width*height) and palette
+  (768 bytes); the caller frees both. palCount is the number of palette entries
+  used and transIndex the transparent entry, or -1 when the image is opaque. }
+procedure QuantizeToIndexed(pixels: PByte; width, height, channels: LongInt;
+  out indices: PByte; out palette: PByte; out palCount, transIndex: LongInt);
+var
+  count, i, available, exactCount, color, slot, probe: LongInt;
+  r, g, b, a: Byte;
+  needsTrans, exact: Boolean;
+  hashKey: array of LongInt;   { colour+1, 0 = empty }
+  hashVal: array of LongInt;   { palette index }
+  hashCap, hashMask: LongInt;
+  cells: TQCellArray;
+  cellCount: LongInt;
+  cellOf: PLongInt;            { bucket -> cell index, -1 = empty }
+  bucketToPal: PLongInt;       { bucket -> palette index }
+  bucket: LongInt;
+begin
+  count := width * height;
+  indices := GetMem(count);
+  palette := GetMem(256 * 3);
+  FillChar(palette^, 256 * 3, 0);
+
+  { A transparent slot is needed only if some pixel is see-through. }
+  needsTrans := False;
+  if channels in [2, 4] then
+    for i := 0 to count - 1 do begin
+      GetPixel(pixels, channels, i, r, g, b, a);
+      if a < AlphaCutoff then begin needsTrans := True; break; end;
+    end;
+  available := 256;
+  if needsTrans then Dec(available);
+
+  { First try an exact palette: works when the opaque pixels use at most
+    "available" distinct colours, and is then lossless. }
+  hashCap := 1024;
+  hashMask := hashCap - 1;
+  SetLength(hashKey, hashCap);
+  SetLength(hashVal, hashCap);
+  exact := True;
+  exactCount := 0;
+  for i := 0 to count - 1 do begin
+    GetPixel(pixels, channels, i, r, g, b, a);
+    if (channels in [2, 4]) and (a < AlphaCutoff) then continue;
+    color := (LongInt(r) shl 16) or (LongInt(g) shl 8) or b;
+    probe := (color xor (color shr 7) xor (color shr 14)) and hashMask;
+    while (hashKey[probe] <> 0) and (hashKey[probe] <> color + 1) do
+      probe := (probe + 1) and hashMask;
+    if hashKey[probe] = 0 then begin
+      if exactCount >= available then begin exact := False; break; end;
+      hashKey[probe] := color + 1;
+      hashVal[probe] := exactCount;
+      palette[exactCount * 3] := r;
+      palette[exactCount * 3 + 1] := g;
+      palette[exactCount * 3 + 2] := b;
+      Inc(exactCount);
+    end;
+  end;
+
+  if exact then begin
+    palCount := exactCount;
+    for i := 0 to count - 1 do begin
+      GetPixel(pixels, channels, i, r, g, b, a);
+      if (channels in [2, 4]) and (a < AlphaCutoff) then begin
+        indices[i] := 0;   { fixed up to transIndex below }
+        continue;
+      end;
+      color := (LongInt(r) shl 16) or (LongInt(g) shl 8) or b;
+      probe := (color xor (color shr 7) xor (color shr 14)) and hashMask;
+      while hashKey[probe] <> color + 1 do probe := (probe + 1) and hashMask;
+      indices[i] := Byte(hashVal[probe]);
+    end;
+  end else begin
+    { Too many colours: build the 15-bit histogram and median-cut it. }
+    cellOf := GetMem(QBuckets * SizeOf(LongInt));
+    bucketToPal := GetMem(QBuckets * SizeOf(LongInt));
+    try
+      for i := 0 to QBuckets - 1 do cellOf[i] := -1;
+      SetLength(cells, 0);
+      cellCount := 0;
+      for i := 0 to count - 1 do begin
+        GetPixel(pixels, channels, i, r, g, b, a);
+        if (channels in [2, 4]) and (a < AlphaCutoff) then continue;
+        bucket := BucketOf(r, g, b);
+        slot := cellOf[bucket];
+        if slot < 0 then begin
+          slot := cellCount;
+          cellOf[bucket] := slot;
+          if cellCount >= Length(cells) then begin
+            if Length(cells) = 0 then SetLength(cells, 256)
+            else SetLength(cells, Length(cells) * 2);
+          end;
+          cells[slot].bucket := bucket;
+          cells[slot].sumR := 0; cells[slot].sumG := 0; cells[slot].sumB := 0;
+          cells[slot].count := 0;
+          Inc(cellCount);
+        end;
+        Inc(cells[slot].sumR, r);
+        Inc(cells[slot].sumG, g);
+        Inc(cells[slot].sumB, b);
+        Inc(cells[slot].count);
+      end;
+
+      if cellCount = 0 then
+        palCount := 0   { fully transparent image; only the trans slot remains }
+      else begin
+        for i := 0 to cellCount - 1 do begin
+          cells[i].r := Byte((cells[i].sumR + cells[i].count div 2) div cells[i].count);
+          cells[i].g := Byte((cells[i].sumG + cells[i].count div 2) div cells[i].count);
+          cells[i].b := Byte((cells[i].sumB + cells[i].count div 2) div cells[i].count);
+        end;
+        palCount := MedianCut(cells, cellCount, available, palette, bucketToPal);
+      end;
+
+      for i := 0 to count - 1 do begin
+        GetPixel(pixels, channels, i, r, g, b, a);
+        if (channels in [2, 4]) and (a < AlphaCutoff) then begin
+          indices[i] := 0;
+          continue;
+        end;
+        indices[i] := Byte(bucketToPal[BucketOf(r, g, b)]);
+      end;
+    finally
+      FreeMem(cellOf);
+      FreeMem(bucketToPal);
+    end;
+  end;
+
+  { Append the transparent entry and point every transparent pixel at it. }
+  if needsTrans then begin
+    transIndex := palCount;
+    palette[transIndex * 3] := 0;
+    palette[transIndex * 3 + 1] := 0;
+    palette[transIndex * 3 + 2] := 0;
+    Inc(palCount);
+    for i := 0 to count - 1 do begin
+      GetPixel(pixels, channels, i, r, g, b, a);
+      if a < AlphaCutoff then indices[i] := Byte(transIndex);
+    end;
+  end else
+    transIndex := -1;
+
+  if palCount = 0 then palCount := 1;   { a GIF needs at least one colour }
+end;
+
 { ---- Public API ---- }
 
 function PgifLoadFromMemory(data: PByte; len: LongInt;
@@ -1106,8 +1480,6 @@ end;
 function PgifWriteIndexedToMemory(width, height: LongInt;
   indices: PByte; palette: PByte; paletteCount: LongInt;
   transparentIndex: LongInt; out outLen: LongInt): PByte;
-var
-  w: TGifWriter;
 begin
   gReason := '';
   outLen := 0;
@@ -1116,23 +1488,61 @@ begin
     gReason := 'empty input';
     exit;
   end;
-  WInit(w, 1024);
+  PgifWriteIndexedToMemory := EmitGifToMemory(width, height, indices, palette,
+    paletteCount, transparentIndex, outLen);
+end;
+
+function PgifWriteToMemory(width, height, channels: LongInt; pixels: PByte;
+  out outLen: LongInt): PByte;
+var
+  indices, palette: PByte;
+  palCount, transIndex: LongInt;
+begin
+  gReason := '';
+  outLen := 0;
+  PgifWriteToMemory := nil;
+  if pixels = nil then begin gReason := 'empty input'; exit; end;
+  if (channels < 1) or (channels > 4) then begin
+    gReason := 'gif: channels must be 1..4';
+    exit;
+  end;
+  if (width <= 0) or (height <= 0) then begin
+    gReason := 'gif: bad image dimensions';
+    exit;
+  end;
+  if Int64(width) * height > High(LongInt) then begin
+    gReason := 'gif: image too large';
+    exit;
+  end;
+  indices := nil;
+  palette := nil;
   try
-    try
-      WriteGif(w, width, height, indices, palette, paletteCount, transparentIndex);
-      { Hand the buffer to the caller; trim nothing, the slack is small. }
-      PgifWriteIndexedToMemory := GetMem(w.len);
-      Move(w.buf^, PgifWriteIndexedToMemory^, w.len);
-      outLen := w.len;
-    except
-      on e: Exception do begin
-        gReason := e.Message;
-        PgifWriteIndexedToMemory := nil;
-        outLen := 0;
-      end;
-    end;
+    QuantizeToIndexed(pixels, width, height, channels, indices, palette,
+      palCount, transIndex);
+    PgifWriteToMemory := EmitGifToMemory(width, height, indices, palette,
+      palCount, transIndex, outLen);
   finally
-    WFree(w);
+    if indices <> nil then FreeMem(indices);
+    if palette <> nil then FreeMem(palette);
+  end;
+end;
+
+function PgifWrite(const fileName: String; width, height, channels: LongInt;
+  pixels: PByte): Boolean;
+var
+  buf: PByte;
+  len: LongInt;
+begin
+  PgifWrite := False;
+  buf := PgifWriteToMemory(width, height, channels, pixels, len);
+  if buf = nil then exit;
+  try
+    if WriteFileBytes(fileName, buf, len) then
+      PgifWrite := True
+    else
+      gReason := 'cannot write file';
+  finally
+    FreeMem(buf);
   end;
 end;
 

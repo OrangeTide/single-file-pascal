@@ -853,6 +853,116 @@ begin
   end;
 end;
 
+{ An RGB image with few colours must survive a write and reload unchanged: the
+  exact-palette path is lossless. }
+procedure CheckWriteRgb;
+const
+  w = 11;
+  h = 7;
+var
+  src: array[0..w * h * 3 - 1] of Byte;
+  gifBuf, pix: PByte;
+  gifLen, rw, rh, rn, i: LongInt;
+  ok: Boolean;
+begin
+  { Four colours in a pattern. }
+  for i := 0 to w * h - 1 do
+    case i mod 4 of
+      0: begin src[i*3]:=200; src[i*3+1]:=30;  src[i*3+2]:=30;  end;
+      1: begin src[i*3]:=30;  src[i*3+1]:=200; src[i*3+2]:=30;  end;
+      2: begin src[i*3]:=30;  src[i*3+1]:=30;  src[i*3+2]:=200; end;
+    else begin src[i*3]:=240; src[i*3+1]:=240; src[i*3+2]:=240; end;
+    end;
+  gifBuf := PgifWriteToMemory(w, h, 3, @src[0], gifLen);
+  if gifBuf = nil then begin Fail('write rgb', PgifFailureReason); exit; end;
+  try
+    pix := PgifLoadFromMemory(gifBuf, gifLen, rw, rh, rn, 3);
+    if pix = nil then begin Fail('write rgb', PgifFailureReason); exit; end;
+    try
+      ok := (rw = w) and (rh = h);
+      for i := 0 to w * h * 3 - 1 do
+        if pix[i] <> src[i] then ok := False;
+      if ok then Pass('write rgb')
+      else Fail('write rgb', 'reload does not match source');
+    finally
+      PgifFree(pix);
+    end;
+  finally
+    PgifFree(gifBuf);
+  end;
+end;
+
+{ RGBA input: alpha below half becomes the one transparent entry, the rest keep
+  their colour and come back opaque. }
+procedure CheckWriteRgba;
+var
+  src: array[0..15] of Byte =    { 2x2 RGBA; pixel 1 is transparent }
+    (10,20,30,255,  99,99,99,0,  40,50,60,255,  70,80,90,255);
+  gifBuf, pix: PByte;
+  gifLen, rw, rh, rn: LongInt;
+begin
+  gifBuf := PgifWriteToMemory(2, 2, 4, @src[0], gifLen);
+  if gifBuf = nil then begin Fail('write rgba', PgifFailureReason); exit; end;
+  try
+    pix := PgifLoadFromMemory(gifBuf, gifLen, rw, rh, rn, 4);
+    if pix = nil then begin Fail('write rgba', PgifFailureReason); exit; end;
+    try
+      if (rn = 4) and (pix[1*4+3] = 0)
+        and (pix[0*4] = 10) and (pix[0*4+1] = 20) and (pix[0*4+2] = 30)
+        and (pix[0*4+3] = 255)
+        and (pix[2*4] = 40) and (pix[3*4] = 70) then
+        Pass('write rgba')
+      else
+        Fail('write rgba', 'colour or transparency wrong after reload');
+    finally
+      PgifFree(pix);
+    end;
+  finally
+    PgifFree(gifBuf);
+  end;
+end;
+
+{ A gradient with far more than 256 colours takes the median-cut path. The
+  result is approximate, so check the mean error stays small. }
+procedure CheckWriteQuantize;
+const
+  w = 40;
+  h = 40;
+var
+  src: array[0..w * h * 3 - 1] of Byte;
+  gifBuf, pix: PByte;
+  gifLen, rw, rh, rn, x, y, i: LongInt;
+  err: Int64;
+begin
+  for y := 0 to h - 1 do
+    for x := 0 to w - 1 do begin
+      i := y * w + x;
+      src[i*3]   := Byte(x * 6);
+      src[i*3+1] := Byte(y * 6);
+      src[i*3+2] := 128;
+    end;
+  gifBuf := PgifWriteToMemory(w, h, 3, @src[0], gifLen);
+  if gifBuf = nil then begin Fail('write quantize', PgifFailureReason); exit; end;
+  try
+    pix := PgifLoadFromMemory(gifBuf, gifLen, rw, rh, rn, 3);
+    if pix = nil then begin Fail('write quantize', PgifFailureReason); exit; end;
+    try
+      if (rw <> w) or (rh <> h) then begin
+        Fail('write quantize', 'size changed'); exit;
+      end;
+      err := 0;
+      for i := 0 to w * h * 3 - 1 do err := err + Abs(LongInt(pix[i]) - src[i]);
+      { Mean absolute error per channel, over the whole image. }
+      if err div (w * h * 3) <= 16 then Pass('write quantize')
+      else Fail('write quantize', Format('mean error %d too high', [err div (w*h*3)]));
+    finally
+      PgifFree(pix);
+    end;
+  finally
+    PgifFree(gifBuf);
+  end;
+end;
+
 { ---- Main ---- }
 
 begin
@@ -880,6 +990,9 @@ begin
   CheckLocalTable;
   CheckWriteIndexed;
   CheckWriteTransparent;
+  CheckWriteRgb;
+  CheckWriteRgba;
+  CheckWriteQuantize;
 
   WriteLn;
   WriteLn(Format('%d passed, %d failed', [passCount, failCount]));

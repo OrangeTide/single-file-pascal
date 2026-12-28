@@ -380,6 +380,28 @@ argument or a write error, with the reason in `PgifFailureReason`.
 file is a single frame covering the whole screen, with one global colour table
 and no interlacing.
 
+The higher-level pair takes ordinary pixels and reduces them to a palette, so a
+buffer straight from `ppng` or a renderer can become a GIF without the caller
+building a palette.
+
+```pascal
+function PgifWrite(const fileName: String; width, height, channels: LongInt;
+  pixels: PByte): Boolean;
+
+function PgifWriteToMemory(width, height, channels: LongInt; pixels: PByte;
+  out outLen: LongInt): PByte;
+```
+
+`pixels` is `width * height * channels` bytes, row major and top to bottom, with
+`channels` 1 (grey), 2 (grey+alpha), 3 (rgb), or 4 (rgba), the same shapes the
+loaders return. An image that already uses 256 or fewer distinct colours keeps
+every colour exactly, so a palette-sourced picture round-trips without loss. A
+richer image is quantised to 256 colours by median cut. When the input has an
+alpha channel, a pixel whose alpha falls below half maps to one transparent
+palette entry, the single bit of transparency a GIF frame can carry; the colour
+channels of the other pixels are preserved. These calls do not apply the
+per-thread flip or premultiply switches, which belong to loading.
+
 ## LZW with plzw
 
 `plzw.pas` is the variable-width LZW codec that GIF and TIFF image data uses. It
@@ -894,7 +916,8 @@ in each unit's header.
 
 ### pgif
 
-- **2026-12-28** Add a GIF89a writer that takes palette indices, and decode the
+- **2026-12-28** Add a GIF89a writer: palette indices directly, or RGB and RGBA
+  pixels reduced to a palette by an exact or median-cut quantiser. Decode the
   LZW image data through the shared `plzw` codec.
 - **2026-12-27** First version: a GIF87a and GIF89a loader with global and local
   colour tables, LZW image data, interlacing, graphic-control transparency and
