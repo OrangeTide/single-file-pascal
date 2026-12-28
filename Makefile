@@ -1,5 +1,5 @@
-# Makefile : build and test the ppng PNG loader, the pgif GIF loader, and the
-# pconfig settings reader.
+# Makefile : build and test the ppng PNG loader, the pgif GIF loader, the
+# pconfig settings reader, and the pdata asset-directory locator.
 # SPDX-License-Identifier: Unlicense OR CC0-1.0
 
 FPC      ?= fpc
@@ -25,6 +25,10 @@ CTESTBIN := $(BUILD)/test_pconfig
 CFUZZSRC := tests/fuzz_pconfig.pas
 CFUZZBIN := $(BUILD)/fuzz_pconfig
 
+DATUNIT  := pdata.pas
+DTESTSRC := tests/test_pdata.pas
+DTESTBIN := $(BUILD)/test_pdata
+
 # FPC runtime checks: range, overflow, stack, object range, and assertions. The
 # nearest FPC equivalent of a UBSan pass. ASan and UBSan proper instrument C and
 # C++ through gcc or clang and do not apply to FPC-generated code; the memcheck
@@ -40,7 +44,7 @@ STAMP    := $(DATA)/.generated
 
 .PHONY: all test data leakcheck memcheck rtcheck fuzz fuzz-valgrind clean help
 
-all: $(TESTBIN) $(GTESTBIN) $(CTESTBIN)
+all: $(TESTBIN) $(GTESTBIN) $(CTESTBIN) $(DTESTBIN)
 
 $(TESTBIN): $(TESTSRC) $(UNIT) | $(BUILD)
 	$(FPC) $(FPCFLAGS) -FU$(BUILD) -FE$(BUILD) $(TESTSRC)
@@ -50,6 +54,9 @@ $(GTESTBIN): $(GTESTSRC) $(GIFUNIT) | $(BUILD)
 
 $(CTESTBIN): $(CTESTSRC) $(CFGUNIT) | $(BUILD)
 	$(FPC) $(FPCFLAGS) -FU$(BUILD) -FE$(BUILD) $(CTESTSRC)
+
+$(DTESTBIN): $(DTESTSRC) $(DATUNIT) | $(BUILD)
+	$(FPC) $(FPCFLAGS) -FU$(BUILD) -FE$(BUILD) $(DTESTSRC)
 
 $(BUILD):
 	mkdir -p $(BUILD)
@@ -62,10 +69,11 @@ $(STAMP): tests/gen.sh $(PNMSRC)
 
 # Build and run every test suite. The config suite parses in-memory text and a
 # temp file, so it needs no corpus.
-test: $(STAMP) $(TESTBIN) $(GTESTBIN) $(CTESTBIN)
+test: $(STAMP) $(TESTBIN) $(GTESTBIN) $(CTESTBIN) $(DTESTBIN)
 	$(TESTBIN) $(DATA)
 	$(GTESTBIN) $(DATA)
 	$(CTESTBIN)
+	$(DTESTBIN)
 
 # Leak check using the Free Pascal heap trace unit (heaptrc). heaptrc ends with
 # a line "<n> unfreed memory block(s) : <bytes>". Some builds print it only on a
@@ -75,7 +83,8 @@ leakcheck: $(STAMP) | $(BUILD)
 	$(FPC) $(FPCFLAGS) -gh -gl -FU$(BUILD) -FE$(BUILD) $(TESTSRC)
 	$(FPC) $(FPCFLAGS) -gh -gl -FU$(BUILD) -FE$(BUILD) $(GTESTSRC)
 	$(FPC) $(FPCFLAGS) -gh -gl -FU$(BUILD) -FE$(BUILD) $(CTESTSRC)
-	@out="$$($(TESTBIN) $(DATA) 2>&1; $(GTESTBIN) $(DATA) 2>&1; $(CTESTBIN) 2>&1)"; \
+	$(FPC) $(FPCFLAGS) -gh -gl -FU$(BUILD) -FE$(BUILD) $(DTESTSRC)
+	@out="$$($(TESTBIN) $(DATA) 2>&1; $(GTESTBIN) $(DATA) 2>&1; $(CTESTBIN) 2>&1; $(DTESTBIN) 2>&1)"; \
 	  echo "$$out"; \
 	  if echo "$$out" | grep -qE '[1-9][0-9]* unfreed memory block'; then \
 	    echo 'FAIL: heaptrc reported unfreed memory'; exit 1; \
@@ -83,13 +92,15 @@ leakcheck: $(STAMP) | $(BUILD)
 	  echo 'leakcheck: no unfreed blocks'
 
 # Deeper leak and memory-error check using valgrind on the plain binaries.
-memcheck: $(STAMP) $(TESTBIN) $(GTESTBIN) $(CTESTBIN)
+memcheck: $(STAMP) $(TESTBIN) $(GTESTBIN) $(CTESTBIN) $(DTESTBIN)
 	valgrind --error-exitcode=1 --leak-check=full --errors-for-leak-kinds=all \
 	  $(TESTBIN) $(DATA)
 	valgrind --error-exitcode=1 --leak-check=full --errors-for-leak-kinds=all \
 	  $(GTESTBIN) $(DATA)
 	valgrind --error-exitcode=1 --leak-check=full --errors-for-leak-kinds=all \
 	  $(CTESTBIN)
+	valgrind --error-exitcode=1 --leak-check=full --errors-for-leak-kinds=all \
+	  $(DTESTBIN)
 
 # Build each suite with the runtime checks on, in a separate output dir so the
 # checked units never mix with the plain ones, then run them.
@@ -98,9 +109,11 @@ rtcheck: $(STAMP) | $(BUILD)
 	$(FPC) $(FPCFLAGS) $(RTFLAGS) -FU$(BUILD)/rt -FE$(BUILD)/rt $(TESTSRC)
 	$(FPC) $(FPCFLAGS) $(RTFLAGS) -FU$(BUILD)/rt -FE$(BUILD)/rt $(GTESTSRC)
 	$(FPC) $(FPCFLAGS) $(RTFLAGS) -FU$(BUILD)/rt -FE$(BUILD)/rt $(CTESTSRC)
+	$(FPC) $(FPCFLAGS) $(RTFLAGS) -FU$(BUILD)/rt -FE$(BUILD)/rt $(DTESTSRC)
 	$(BUILD)/rt/test_ppng $(DATA)
 	$(BUILD)/rt/test_pgif $(DATA)
 	$(BUILD)/rt/test_pconfig
+	$(BUILD)/rt/test_pdata
 
 # Mutation fuzzers. Deterministic: override FUZZSEED and FUZZITER to vary or
 # extend a run. A failure reproduces by rerunning with the same values.

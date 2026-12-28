@@ -13,6 +13,8 @@ build, with no external library to link.
   [GIF loading with pgif](#gif-loading-with-pgif).
 - `pconfig.pas`, a reader for git's config file format. See
   [Configuration with pconfig](#configuration-with-pconfig).
+- `pdata.pas`, a locator for an app's read-only asset directory. See
+  [Asset files with pdata](#asset-files-with-pdata).
 
 The two loaders take their interface from
 [`stb_image.h`](https://github.com/nothings/stb): add the unit to your `uses`
@@ -463,6 +465,65 @@ end;
 
 Free the `TConfig` when done; it owns nothing else the caller must release.
 
+## Asset files with pdata
+
+`pdata.pas` finds the directory holding an app's read-only assets, the images,
+fonts, sounds, or binaries it ships rather than files a user edits. This is the
+asset counterpart to pconfig's config paths. A program cannot assume its working
+directory: a launcher sets none, an install puts the data under a prefix, and a
+macOS bundle hides it inside `Contents/Resources`. pdata resolves the data root
+once, relative to the running executable, then joins asset paths against it.
+
+```pascal
+uses pdata;
+
+type
+  TDataBytes = array of Byte;
+
+function PdataAppId(const explicit: String = ''): String;
+procedure PdataSetAppId(const id: String);
+procedure PdataSetMarker(const name: String);
+procedure PdataSetRoot(const dir: String);
+procedure PdataReset;
+
+function PdataRoot: String;
+function PdataPath(const rel: String): String;
+function PdataExists(const rel: String): Boolean;
+function PdataReadFile(const rel: String; out bytes: TDataBytes): Boolean;
+```
+
+A valid data root holds a marker subdirectory, `assets` by default, which tells
+a real root apart from an unrelated directory. The search runs once and takes
+the first candidate whose marker exists:
+
+1. `$<APPID>_DATA`, if set: an explicit override naming the root.
+2. the directory holding the executable, for a portable copy.
+3. `<exedir>/../share/<appid>`, the Unix install layout.
+4. `<exedir>/../Resources`, the macOS bundle layout.
+5. the working directory, for running from the source tree. Here the root is
+   empty and paths pass through unchanged, so a loader reports its own
+   missing-file error against the working directory.
+
+The app id defaults to the executable's base name and drives both the override
+variable name and the `share` subdirectory. Set it with `PdataSetAppId`, and
+change the marker with `PdataSetMarker`. An app that already knows where its data
+lives can skip the search entirely with `PdataSetRoot`, which also makes the
+resolution deterministic under a test or an embedding host.
+
+```pascal
+begin
+  PdataSetAppId('myprog');          { override is $MYPROG_DATA, install share/myprog }
+  if PdataExists('fonts/ui.ttf') then
+    LoadFont(PdataPath('fonts/ui.ttf'));
+end;
+```
+
+`PdataRoot` returns the resolved root with a trailing delimiter, or an empty
+string when none was found. `PdataExists` tests for an asset as a file or a
+directory. `PdataReadFile` reads a whole asset into a byte array, returning
+`False` with an empty array when the file cannot be opened. `PdataReset` forgets
+the cached root and any forced root, so the next lookup searches again.
+
 ## Vendoring
 
 The loader is one file with no dependency beyond the Free Pascal RTL (it uses
@@ -481,9 +542,10 @@ same way whatever mode your program uses. It was developed and tested against
 FPC 3.2.2 and expects a 32-bit or 64-bit target. There is nothing to configure
 and no build step for the loader itself: the file you copy is the whole library.
 
-`pgif.pas` and `pconfig.pas` vendor the same way. `pgif` uses only `SysUtils`,
-as `ppng` does; `pconfig` uses `SysUtils` and `Classes`, both standard in the
-Free Pascal RTL. The units are independent, so copy whichever you need.
+`pgif.pas`, `pconfig.pas`, and `pdata.pas` vendor the same way. `pgif` uses only
+`SysUtils`, as `ppng` does; `pconfig` and `pdata` use `SysUtils` and `Classes`,
+both standard in the Free Pascal RTL (`pdata` also uses `BaseUnix` on Unix). The
+units are independent, so copy whichever you need.
 
 Because machine-written code carries no copyright, you may vendor any of these
 units with or without its header comment and under whatever terms suit your
@@ -494,7 +556,8 @@ project. The SPDX line in each file records that it is free of restrictions.
 None of the units needs a build. The `Makefile` builds and runs the test
 suites. The loader suites decode a generated corpus and check the result against
 committed PNM ground truth; the config suite parses text in memory and a
-temporary file, so it needs no corpus.
+temporary file, and the pdata suite builds a temporary asset tree, so neither
+needs a corpus.
 
 ```
 make test           # generate the corpora, build, and run the suites
@@ -524,7 +587,9 @@ also builds a few images in memory to check frame compositing, transparency, and
 each disposal method against a known result. The config suite checks the parsing
 rules directly: sections and subsections, multi-valued keys, the quoting and
 inline-comment handling, integer and pair lookups, section fallback, BOM
-stripping, a malformed header, and path expansion.
+stripping, a malformed header, and path expansion. The pdata suite builds a
+temporary asset tree and checks the forced root, path joining, the existence
+probes, the whole-file read, and the working-directory passthrough.
 
 All three parsers are mutation-fuzzed. `make fuzz` mutates copies of seed input
 and feeds them to the loader, checking that no input causes a crash, a hang, or
