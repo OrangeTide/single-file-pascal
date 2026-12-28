@@ -449,6 +449,61 @@ begin
   end;
 end;
 
+{ Build a config with the writer, serialize it, parse it back, and check every
+  value survives: plain values, an integer, a multi-valued key, subsections, and
+  values that force quoting (empty, leading space, embedded comment marker, a
+  quote and a tab). Also check a bare #rrggbb colour stays unquoted. }
+procedure CheckWriting;
+var
+  cfg, back: TConfig;
+  text: String;
+  vals: TStrArr;
+begin
+  cfg := TConfig.Create;
+  back := TConfig.Create;
+  try
+    cfg.Clear;
+    cfg.SetValue('core', '', 'name', 'noidsprite');
+    cfg.SetInt('core', '', 'count', 3);
+    cfg.SetValue('core', '', 'count', '5');         { replaces, not appends }
+    cfg.SetValue('colors', '', 'fg', '#ff8800');    { bare marker, unquoted }
+    cfg.SetValue('colors', '', 'label', 'a # b');   { space-then-# forces quote }
+    cfg.SetValue('colors', '', 'empty', '');        { empty forces quote }
+    cfg.SetValue('colors', '', 'spaced', ' lead');  { leading space forces quote }
+    cfg.SetValue('colors', '', 'tabbed', 'a'#9'b'); { tab forces quote }
+    cfg.SetValue('colors', '', 'quote', 'say "hi"');
+    cfg.AddValue('frame', 'f1', 'dur', '100');
+    cfg.AddValue('frame', 'f1', 'dur', '200');      { multi-valued }
+    cfg.SetValue('frame', 'f2', 'dur', '150');
+
+    text := cfg.SaveToString;
+    Ok('bare colour left unquoted', Pos('fg = #ff8800', text) > 0);
+
+    Ok('reparse written text', back.LoadFromString(text) and back.Loaded);
+    Eq('round-trip name', back.Get('core', '', 'name', 'x'), 'noidsprite');
+    Ok('round-trip replaced int', back.GetInt('core', '', 'count', -1) = 5);
+    Eq('round-trip bare colour', back.Get('colors', '', 'fg', 'x'), '#ff8800');
+    Eq('round-trip comment marker', back.Get('colors', '', 'label', 'x'), 'a # b');
+    Eq('round-trip empty value', back.Get('colors', '', 'empty', 'x'), '');
+    Eq('round-trip leading space', back.Get('colors', '', 'spaced', 'x'), ' lead');
+    Eq('round-trip tab', back.Get('colors', '', 'tabbed', 'x'), 'a'#9'b');
+    Eq('round-trip embedded quote', back.Get('colors', '', 'quote', 'x'), 'say "hi"');
+    Eq('round-trip subsection f2', back.Get('frame', 'f2', 'dur', 'x'), '150');
+    vals := back.GetValues('frame', 'f1', 'dur');
+    Ok('round-trip multi-value count', Length(vals) = 2);
+    if Length(vals) = 2 then begin
+      Eq('round-trip multi [0]', vals[0], '100');
+      Eq('round-trip multi [1]', vals[1], '200');
+    end;
+
+    cfg.DeleteKey('colors', '', 'empty');
+    Eq('delete removes key', cfg.Get('colors', '', 'empty', 'gone'), 'gone');
+  finally
+    cfg.Free;
+    back.Free;
+  end;
+end;
+
 { ---- Main ---- }
 
 begin
@@ -462,6 +517,7 @@ begin
   CheckEscapes;
   CheckGetPath;
   CheckDegenerate;
+  CheckWriting;
 
   WriteLn;
   WriteLn(Format('%d passed, %d failed', [passCount, failCount]));

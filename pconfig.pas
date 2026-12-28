@@ -40,6 +40,7 @@ type
     FLines:  array of TConfigLine;
     FLoaded: Boolean;
     procedure ParseText(const text: String);
+    function FindLine(const section, subsection, key: String): LongInt;
   public
     constructor Create;
 
@@ -81,6 +82,29 @@ type
     function Subsections(const section: String): TStrArr;
     {** The distinct keys present under a section and subsection, in file order. }
     function Keys(const section, subsection: String): TStrArr;
+
+    {** Empty the table and mark it loaded, ready to build a config from scratch
+      and write it out. }
+    procedure Clear;
+    {** Set a key's value, replacing the first existing line for that section,
+      subsection and key, or appending one when none exists. Use for a
+      single-valued key. }
+    procedure SetValue(const section, subsection, key, value: String);
+    {** Like SetValue, with the value given as an integer. }
+    procedure SetInt(const section, subsection, key: String; value: LongInt);
+    {** Append a value for a key without disturbing any existing line, so a key
+      can carry several values (read back with GetValues). }
+    procedure AddValue(const section, subsection, key, value: String);
+    {** Remove every line for a section, subsection and key. }
+    procedure DeleteKey(const section, subsection, key: String);
+    {** Serialize the table to gitconfig-style text. Lines keep their stored
+      order; a section header is written whenever the section or subsection
+      changes, and a value is quoted only when it would not otherwise read back
+      unchanged. }
+    function SaveToString: String;
+    {** Write SaveToString to a file. Returns False when the file cannot be
+      written. }
+    function Save(const path: String): Boolean;
 
     property Loaded: Boolean read FLoaded;
   end;
@@ -586,6 +610,162 @@ begin
       end;
     end;
   Subsections := r;
+end;
+
+{ ---- Writing ---- }
+
+procedure TConfig.Clear;
+begin
+  SetLength(FLines, 0);
+  FLoaded := True;
+end;
+
+{ Find the first line matching section, subsection and key, or -1. }
+function TConfig.FindLine(const section, subsection, key: String): LongInt;
+var
+  i: LongInt;
+begin
+  for i := 0 to High(FLines) do
+    if SameText(FLines[i].Sec, section) and (FLines[i].Sub = subsection)
+       and SameText(FLines[i].Key, key) then begin
+      FindLine := i;
+      exit;
+    end;
+  FindLine := -1;
+end;
+
+procedure TConfig.AddValue(const section, subsection, key, value: String);
+var
+  n: LongInt;
+begin
+  n := Length(FLines);
+  SetLength(FLines, n + 1);
+  FLines[n].Sec := section;
+  FLines[n].Sub := subsection;
+  FLines[n].Key := key;
+  FLines[n].Val := value;
+  FLoaded := True;
+end;
+
+procedure TConfig.SetValue(const section, subsection, key, value: String);
+var
+  i: LongInt;
+begin
+  i := FindLine(section, subsection, key);
+  if i >= 0 then
+    FLines[i].Val := value
+  else
+    AddValue(section, subsection, key, value);
+end;
+
+procedure TConfig.SetInt(const section, subsection, key: String; value: LongInt);
+begin
+  SetValue(section, subsection, key, IntToStr(value));
+end;
+
+procedure TConfig.DeleteKey(const section, subsection, key: String);
+var
+  i, j: LongInt;
+begin
+  j := 0;
+  for i := 0 to High(FLines) do
+    if not (SameText(FLines[i].Sec, section) and (FLines[i].Sub = subsection)
+            and SameText(FLines[i].Key, key)) then begin
+      if j <> i then FLines[j] := FLines[i];
+      Inc(j);
+    end;
+  SetLength(FLines, j);
+end;
+
+{ Does val need quoting to read back unchanged? Yes when it is empty, has
+  leading or trailing whitespace, holds a quote, backslash, newline or tab, or
+  holds a # or ; with whitespace before it (which would start an inline
+  comment). A bare marker such as a #rrggbb colour, with no space before the #,
+  is left unquoted. }
+function ValueNeedsQuote(const val: String): Boolean;
+var
+  i: LongInt;
+  prevSp: Boolean;
+begin
+  ValueNeedsQuote := True;
+  if val = '' then exit;
+  if (val[1] = ' ') or (val[1] = #9) then exit;
+  if (val[Length(val)] = ' ') or (val[Length(val)] = #9) then exit;
+  prevSp := False;
+  for i := 1 to Length(val) do begin
+    case val[i] of
+      '"', '\', #10, #13, #9: exit;
+      '#', ';': if prevSp then exit;
+    end;
+    prevSp := (val[i] = ' ') or (val[i] = #9);
+  end;
+  ValueNeedsQuote := False;
+end;
+
+{ Wrap val in double quotes, escaping ", \, newline and tab the way ParseValue
+  reads them back. }
+function QuoteValue(const val: String): String;
+var
+  i: LongInt;
+  r: String;
+begin
+  r := '"';
+  for i := 1 to Length(val) do
+    case val[i] of
+      '"':  r := r + '\"';
+      '\':  r := r + '\\';
+      #10:  r := r + '\n';
+      #9:   r := r + '\t';
+      #13:  ;                 { drop a stray CR; line ends are added by the writer }
+    else
+      r := r + val[i];
+    end;
+  QuoteValue := r + '"';
+end;
+
+function TConfig.SaveToString: String;
+var
+  i: LongInt;
+  curSec, curSub, v: String;
+  started: Boolean;
+begin
+  SaveToString := '';
+  curSec := #0;              { a sentinel no real section equals }
+  curSub := #0;
+  started := False;
+  for i := 0 to High(FLines) do begin
+    if (FLines[i].Sec <> curSec) or (FLines[i].Sub <> curSub) then begin
+      curSec := FLines[i].Sec;
+      curSub := FLines[i].Sub;
+      if started then SaveToString := SaveToString + #10;
+      if curSub = '' then
+        SaveToString := SaveToString + '[' + curSec + ']' + #10
+      else
+        SaveToString := SaveToString + '[' + curSec + ' "' + curSub + '"]' + #10;
+      started := True;
+    end;
+    v := FLines[i].Val;
+    if ValueNeedsQuote(v) then v := QuoteValue(v);
+    SaveToString := SaveToString + #9 + FLines[i].Key + ' = ' + v + #10;
+  end;
+end;
+
+function TConfig.Save(const path: String): Boolean;
+var
+  sl: TStringList;
+begin
+  sl := TStringList.Create;
+  try
+    sl.Text := SaveToString;
+    try
+      sl.SaveToFile(path);
+      Save := True;
+    except
+      Save := False;
+    end;
+  finally
+    sl.Free;
+  end;
 end;
 
 end.
