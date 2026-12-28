@@ -1,12 +1,13 @@
 { SPDX-License-Identifier: Unlicense OR CC0-1.0 }
 program fuzz_pgif;
-{** Mutation fuzzer for the pgif decoder.
+{** Mutation fuzzer for the pgif decoder, plus a writer round-trip.
   Loads the GIF corpus as seeds, then repeatedly mutates copies and feeds them
   to the memory load entry points, freeing any result. It never asserts on the
   decode outcome: the point is that no input, however malformed, causes a crash,
-  an out-of-bounds access, a hang, or a leak. Run it under valgrind (make
-  fuzz-pgif-valgrind) to catch invalid reads and writes that do not crash on
-  their own.
+  an out-of-bounds access, a hang, or a leak. Every so often it also encodes a
+  random image and loads it back, to exercise the quantiser and encoder on
+  well-formed input. Run it under valgrind (make fuzz-valgrind) to catch invalid
+  reads and writes that do not crash on their own.
 
   GIF carries no chunk checksums, so plain byte mutations reach the LZW and
   compositing stages directly, with no repair step needed.
@@ -90,6 +91,9 @@ end;
 
 { ---- Main ---- }
 
+const
+  WMaxW = 48;
+  WMaxH = 48;
 var
   seed0, iter, i, k, nmut, op, pos: LongInt;
   work: PByte;
@@ -98,6 +102,8 @@ var
   pix: PByte;
   anim: PPgifAnimation;
   dir: String;
+  img, gifBuf: PByte;
+  iw, ih, ch, gifLen, j: LongInt;
 begin
   seed0 := 1;
   iter := 200000;
@@ -122,6 +128,7 @@ begin
   Flush(Output);
 
   work := GetMem(maxLen);
+  img := GetMem(WMaxW * WMaxH * 4);
   for i := 1 to iter do begin
     k := RndMod(Length(seeds));
     workLen := seeds[k].len;
@@ -151,6 +158,24 @@ begin
       if anim <> nil then PgifFreeAnimation(anim);
     end;
 
+    { Writer round-trip: encode a random image, then load it back. Exercises the
+      quantiser (exact and median-cut paths), the encoder, and the decoder on
+      well-formed input the mutation path rarely produces. The median-cut path
+      allocates a fixed-size histogram, so run this only now and then to keep a
+      long fuzz run quick. }
+    if (i and 15) = 0 then begin
+      iw := 1 + RndMod(WMaxW);
+      ih := 1 + RndMod(WMaxH);
+      ch := 1 + RndMod(4);
+      for j := 0 to iw * ih * ch - 1 do img[j] := Byte(Rnd);
+      gifBuf := PgifWriteToMemory(iw, ih, ch, img, gifLen);
+      if gifBuf <> nil then begin
+        pix := PgifLoadFromMemory(gifBuf, gifLen, w, h, n, RndMod(5));
+        if pix <> nil then PgifFree(pix);
+        PgifFree(gifBuf);
+      end;
+    end;
+
     if (i mod 100000) = 0 then begin
       WriteLn(StdErr, 'fuzz: ', i, ' / ', iter);
       Flush(StdErr);
@@ -158,6 +183,7 @@ begin
   end;
 
   FreeMem(work);
+  FreeMem(img);
   FreeSeeds;
   WriteLn('fuzz: completed ', iter, ' iterations with no crash');
 end.
